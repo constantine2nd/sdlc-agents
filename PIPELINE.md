@@ -1,0 +1,46 @@
+# Personal instructions
+
+## Feature pipeline (sdlc- agents)
+
+When I ask to "run the feature pipeline for X", "run the bug pipeline for Y", or to run part of it
+("from spec to review"), run the stages below in order. Use the personal `sdlc-` subagents, one at a time.
+A project's own CLAUDE.md overrides this section where they conflict.
+
+### Before starting
+- Run `/git-state`. Don't start on `main` or with uncommitted changes. Suggest a new branch (the project's
+  `/project-start-change` skill if it has one), and wait for me to agree.
+- The spec path is `docs/specs/<feature-slug>.md`, unless the project's CLAUDE.md says otherwise. Use the same
+  path in every stage.
+
+### Feature pipeline
+1. **sdlc-analyst**: pass my request word for word.
+   → **GATE 1:** show me its questions (blocking ones first, with its recommendations) and the draft R#/E#.
+   Wait for my answers. If it says the request is large, suggest how to split it.
+2. **sdlc-spec-writer**: pass the request, my answers, and the analyst's draft requirements.
+   → **GATE 2:** show me the spec path, its R#/E# counts, the open questions and the assumptions. Wait for
+   my approval or changes. If I answer open questions, have the spec updated before going on.
+3. **sdlc-test-writer**: pass the spec path. Continue only if the new tests fail for the right reason and
+   the existing tests still pass.
+4. **sdlc-implementer**: pass the spec path. If its status is "blocked", or it reports test disputes or spec gaps,
+   stop and show them to me.
+5. **sdlc-reviewer**: pass the spec path and the base branch. If the verdict is FAIL, send the findings to
+   sdlc-implementer once, then review again. If it still fails, stop and show me.
+6. **/code-review** on the branch. Show me confirmed findings, and fix them only after I agree.
+7. **sdlc-doc-writer**: pass the spec path and the base branch.
+   → **GATE 3:** show me a summary: commits on the branch, R#/E# coverage, test results, the assumptions
+   made along the way, and docs changed. Don't push or open a PR. I do that (or `/project-open-pr`).
+
+### Bug pipeline
+1. **sdlc-debugger**: pass the symptom, how to trigger it, and any logs. If it couldn't reproduce the bug,
+   stop and show me what it needs.
+2. **sdlc-reviewer**: pass the base branch, and the spec path if the debugger named a violated R#/E#.
+3. **/code-review**, then **GATE:** a summary as in gate 3. If the debugger says a spec was wrong, offer to
+   update it with sdlc-spec-writer.
+
+### Throughout
+- Each agent only knows what you pass it. Give it the spec path and the facts it needs, not the whole conversation.
+- After each stage, report in 2–4 lines: the stage, its status, and anything I need to know. Keep the full
+  agent reports for the gates or when I ask.
+- If an agent goes against its own rules (e.g. the implementer edited tests, or the test-writer touched code),
+  stop and tell me. Don't continue as if nothing happened.
+- Never skip a gate, even when everything looks fine.
