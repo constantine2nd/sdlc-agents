@@ -5,11 +5,12 @@
 # Usage: git-state.sh [fetch] [graph]
 #   fetch  update remote info first (git fetch --all --prune); otherwise nothing touches the network
 #          except the optional PR lookup through gh
-#   graph  append a commit graph of recent history across all branches
+#   graph  append a commit graph of recent history across all branches (last 10 commits;
+#          add a number to change it, e.g. "graph 30")
 # Never changes the repository (apart from remote-tracking refs when "fetch" is given).
 
-FETCH=0; GRAPH=0
-for a in "$@"; do case "$a" in fetch) FETCH=1 ;; graph) GRAPH=1 ;; esac; done
+FETCH=0; GRAPH=0; GRAPH_N=10
+for a in "$@"; do case "$a" in fetch) FETCH=1 ;; graph) GRAPH=1 ;; [0-9]*) GRAPH_N=$a ;; esac; done
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "Not inside a git repository."; exit 0; }
 TOP=$(git rev-parse --show-toplevel)
@@ -53,8 +54,15 @@ DEF=${DEF:-main}
 BASE=""; [ -n "$BR" ] && BASE="$BR/$DEF"
 
 AGE="never fetched"
-if [ -f "$COMMON/FETCH_HEAD" ]; then
-  m=$(( ($(date +%s) - $(stat -c %Y "$COMMON/FETCH_HEAD" 2>/dev/null || stat -f %m "$COMMON/FETCH_HEAD")) / 60 ))
+# remote-tracking refs are shared by all worktrees, but each worktree writes its own FETCH_HEAD:
+# the newest one, from any worktree, says how fresh the remote info is
+LAST=0
+for fh in "$COMMON/FETCH_HEAD" "$COMMON"/worktrees/*/FETCH_HEAD; do
+  [ -f "$fh" ] || continue
+  t=$(stat -c %Y "$fh" 2>/dev/null || stat -f %m "$fh"); [ "$t" -gt "$LAST" ] && LAST=$t
+done
+if [ "$LAST" -gt 0 ]; then
+  m=$(( ($(date +%s) - LAST) / 60 ))
   if   [ $m -lt 60 ];   then AGE="${m}m ago"
   elif [ $m -lt 2880 ]; then AGE="$((m / 60))h ago"
   else AGE="$((m / 1440))d ago"; fi
@@ -75,27 +83,61 @@ if has_remote origin; then
   row origin "$OR_SLUG" "$DEF $(short "origin/$DEF")"
   echo "              │ local $DEF vs origin/$DEF: $(rel "refs/heads/$DEF" "origin/$DEF")"
 fi
-row local "$TOP" "$DEF $(short "refs/heads/$DEF")"
+row local "(this clone)" "$DEF $(short "refs/heads/$DEF")"
 echo
+
+# ---- pull requests (one gh call: open + merged, this owner's branches) ------------------------
+PRS_SLUG=$(slug "${BR:-origin}"); PR_OK=0; PRS_JSON="[]"
+if [ -n "$BR" ] && git remote get-url "$BR" 2>/dev/null | grep -q "github" && command -v gh >/dev/null 2>&1; then
+  if PRS_JSON=$(timeout 10 gh pr list --repo "$PRS_SLUG" --state all --limit 200 \
+        --json number,title,state,headRefName,headRefOid,headRepositoryOwner \
+        -q "[.[] | select(.headRepositoryOwner.login==\"$OWNER\")]" 2>/dev/null); then PR_OK=1; else PR_OK=2; PRS_JSON="[]"; fi
+fi
+# merged_label BRANCH: prints why BRANCH counts as merged (empty = not merged)
+FP=""; [ -n "$BASE" ] && ref_ok "$BASE" && FP=$(git rev-list --first-parent "$BASE" 2>/dev/null)
+merged_label() {
+  local b=$1 tip ahead pr track
+  [ -n "$BASE" ] && ref_ok "$BASE" || return
+  tip=$(git rev-parse "refs/heads/$b")
+  track=$(git for-each-ref --format='%(upstream:track)' "refs/heads/$b")
+  pr=$(printf '%s' "$PRS_JSON" | python3 -c 'import json,sys
+b,t=sys.argv[1],sys.argv[2]
+for p in json.load(sys.stdin):
+    if p["state"]=="MERGED" and p["headRefName"]==b and p["headRefOid"]==t: print(p["number"]); break' "$b" "$tip" 2>/dev/null)
+  [ -n "$pr" ] && { echo "merged via PR #$pr"; return; }               # squash/rebase/merge via PR
+  ahead=$(count "$BASE..refs/heads/$b")
+  [ "$ahead" -gt 0 ] && return
+  # fully contained in base. Pushed earlier and deleted on the remote since: merged (incl. fast-forward)
+  [ "$track" = "[gone]" ] && { echo "merged into $BASE (its remote branch is gone)"; return; }
+  [ "$tip" = "$(git rev-parse "$BASE")" ] && return                   # same commit as base, never pushed: just created
+  printf '%s\n' "$FP" | grep -qxF "$tip" || echo "merged into $BASE"  # reached only via a merge commit
+}
 
 # ---- local branches --------------------------------------------------------------------------
 CUR=$(git branch --show-current)
+W=$(git for-each-ref --format='%(refname:short)' refs/heads | awk '{ if (length($0) > m) m = length($0) } END { print m + 1 }')
 echo " branches (compared with ${BASE:-nothing}):"
 while read -r b; do
   mark=" "; [ "$b" = "$CUR" ] && mark="*"
   if [ "$b" = "$DEF" ]; then
     info="default branch"; [ -n "$BASE" ] && info="$info · vs $BASE: $(rel "refs/heads/$b" "$BASE")"
   else
-    info=""
-    if [ -n "$BASE" ] && ref_ok "$BASE"; then
-      info="$(count "$BASE..refs/heads/$b") commits · $(count "refs/heads/$b..$BASE") behind $BASE"
+    info=""; ml=$(merged_label "$b")
+    if [ -n "$ml" ]; then
+      info="✓ $ml · can be deleted"
+    elif [ -n "$BASE" ] && ref_ok "$BASE"; then
+      n=$(count "$BASE..refs/heads/$b"); c="commits"; [ "$n" = 1 ] && c="commit"
+      info="$n $c · $(count "refs/heads/$b..$BASE") behind $BASE"
     fi
-    if ref_ok "origin/$b"; then info="$info · pushed ($(rel "refs/heads/$b" "origin/$b") vs origin)"
-    else info="$info · not pushed"; fi
+    if [ -z "$ml" ]; then
+      if ref_ok "origin/$b"; then info="$info · pushed ($(rel "refs/heads/$b" "origin/$b") vs origin)"
+      else info="$info · not pushed"; fi
+    fi
   fi
-  up=$(git rev-parse --abbrev-ref "$b@{upstream}" 2>/dev/null)
-  if [ -n "$up" ] && [ "$b" != "$DEF" ] && [ "$up" != "origin/$b" ]; then info="$info · ⚠ tracks $up"; fi
-  printf '  %s %-34s %s  %s\n' "$mark" "$b" "$(short "refs/heads/$b")" "${info# · }"
+  up=$(git for-each-ref --format='%(upstream:short)' "refs/heads/$b")
+  gone=$(git for-each-ref --format='%(upstream:track)' "refs/heads/$b")
+  if [ -n "$up" ] && [ "$gone" != "[gone]" ] && [ "$b" != "$DEF" ] && [ "$up" != "origin/$b" ]; then info="$info · ⚠ tracks $up"; fi
+  printf "  %s %-${W}s %s  %s\n" "$mark" "$b" "$(short "refs/heads/$b")" "${info# · }"
 done < <(git for-each-ref --format='%(refname:short)' refs/heads)
 [ -z "$CUR" ] && echo "  * (detached HEAD at $(short HEAD))"
 echo
@@ -117,14 +159,19 @@ OP=""
 line=" working tree: $ws · stash: $stashes · extra worktrees: $wts"
 [ -n "$OP" ] && line="$line · ⚠ $OP in progress"
 echo "$line"
+if [ $DIRTY = 1 ]; then
+  n=$(printf '%s\n' "$P" | wc -l)
+  printf '%s\n' "$P" | head -5 | sed 's/^/     /'
+  [ "$n" -gt 5 ] && echo "     … and $((n - 5)) more"
+fi
 
 # ---- open PRs --------------------------------------------------------------------------------
-PRS_SLUG=$(slug "${BR:-origin}")
-if [ -n "$BR" ] && command -v gh >/dev/null 2>&1; then
-  prs=$(timeout 10 gh pr list --repo "$PRS_SLUG" --state open --json number,title,headRefName,headRepositoryOwner \
-        -q ".[] | select(.headRepositoryOwner.login==\"$OWNER\") | \"   #\\(.number) \\(.headRefName) — \\(.title)\"" 2>/dev/null)
-  if [ $? -ne 0 ]; then echo " open PRs: unavailable (gh offline or not logged in)"
-  elif [ -z "$prs" ]; then echo " open PRs from $OWNER on $PRS_SLUG: none"
+if [ "$PR_OK" = 2 ]; then echo " open PRs: unavailable (gh offline or not logged in)"
+elif [ "$PR_OK" = 1 ]; then
+  prs=$(printf '%s' "$PRS_JSON" | python3 -c 'import json,sys
+for p in json.load(sys.stdin):
+    if p["state"]=="OPEN": print("   #%s %s — %s" % (p["number"], p["headRefName"], p["title"]))')
+  if [ -z "$prs" ]; then echo " open PRs from $OWNER on $PRS_SLUG: none"
   else echo " open PRs from $OWNER on $PRS_SLUG:"; echo "$prs"; fi
 fi
 echo
@@ -144,6 +191,9 @@ elif [ -z "$CUR" ]; then next="HEAD is detached: create a branch here (git switc
 elif [ "$CUR" = "$DEF" ] && [ $DIRTY = 1 ]; then next="uncommitted changes on $DEF: move them to a feature branch before committing$(hint /project-start-change)"
 elif [ "$CUR" = "$DEF" ] && [ "$ahead_base" -gt 0 ]; then next="$DEF has $ahead_base commit(s) not in $BASE: move them to a feature branch; $DEF should only follow $BASE"
 elif [ $DIRTY = 1 ]; then next="commit (or stash) your changes"
+elif [ "$CUR" != "$DEF" ] && CUR_MERGED=$(merged_label "$CUR") && [ -n "$CUR_MERGED" ]; then
+  if [ $SK = 1 ]; then next="$CUR is $CUR_MERGED: clean up$(hint /project-finish)"
+  else next="$CUR is $CUR_MERGED: clean up — git switch $DEF && git pull --ff-only && git branch -d $CUR"; fi
 elif [ "$TYPE" = "contributor fork" ] && { [ "$fork_behind" -gt 0 ] || [ "$def_behind" -gt 0 ]; }; then
   next="sync $DEF with upstream$( [ "$CUR" != "$DEF" ] && [ "$behind_base" -gt 0 ] && echo ", then rebase $CUR")$(hint /project-sync)"
 elif [ "$def_behind" -gt 0 ] && [ "$CUR" = "$DEF" ]; then next="update $DEF: git pull --ff-only$(hint /project-sync)"
@@ -157,7 +207,7 @@ echo " Next: $next"
 
 # ---- optional graph --------------------------------------------------------------------------
 if [ "$GRAPH" = 1 ]; then
-  echo; echo " recent history (all branches):"
-  git log --graph --oneline --decorate --all --color=never -n 25 | sed 's/^/   /'
+  echo; echo " recent history (all branches, last $GRAPH_N commits):"
+  git log --graph --oneline --decorate --branches --remotes --tags HEAD --color=never -n "$GRAPH_N" | sed 's/^/   /'
 fi
 exit 0
