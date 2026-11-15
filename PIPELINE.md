@@ -26,6 +26,8 @@ A project's own CLAUDE.md overrides this section where they conflict.
 5. **sdlc-reviewer**: pass the spec path and the base branch. If the verdict is FAIL, send the findings to
    sdlc-implementer once, then review again. If it still fails, stop and show me.
 6. **/code-review** on the branch. Show me confirmed findings, and fix them only after I agree.
+   If the repo has an API contract (`.api-contract.yml` or a committed OpenAPI spec), also run **/mms-api-check**
+   and include its verdict and any breaking changes at gate 3.
 7. **sdlc-doc-writer**: pass the spec path and the base branch.
    → **GATE 3:** show me a summary: commits on the branch, R#/E# coverage, test results, the assumptions
    made along the way, and docs changed. Don't push or open a PR. I do that (or `/project-open-pr`).

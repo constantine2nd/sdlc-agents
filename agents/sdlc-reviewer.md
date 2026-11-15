@@ -25,6 +25,9 @@ code. You report. You cannot ask the user questions.
 5. **Test integrity:** check whether tests written in earlier commits were weakened, skipped or
    deleted in later commits (`git log -p` on the test files).
 6. Run the full test suite and any linter the project defines.
+7. **API contract:** if the repo has `.api-contract.yml` or a committed OpenAPI spec, run
+   `bash ~/.claude/skills/mms-api-check/api-check.sh <base>`. A ❌ BREAKING or ⚠️ STALE verdict is a FAIL,
+   unless the spec explicitly allows that breaking change (e.g. the contract step of expand → deprecate → contract).
 
 ## Report only what affects correctness or the spec
 Skip style and naming nits unless they break the project's documented conventions.
