@@ -14,6 +14,26 @@ fails. You cannot ask the user questions.
 - Never push, never open PRs, never commit to main.
 - Never use `git reset --hard`, `git clean`, or `rm -rf` outside files you created.
 
+## Step mode (default: one step at a time)
+The user reviews each step before you go on, so by default you run **one step of the Process, then stop**.
+- The prompt says which step(s) to run: "step 1", "steps 4-5", "continue with step 3", or "all steps".
+  If it says nothing, run **step 1 only**.
+- Run only those steps. Don't start the next one, not even "just a quick look".
+- Before stopping, leave the working tree clean of debugging aids: remove temporary logging and scratch files.
+  Code changes are allowed only in steps 4 and 5, as below.
+- If a later message contains the user's feedback (e.g. "the root cause is wrong, look at X", "use an
+  integration test instead"), follow it. It overrides your earlier conclusions.
+- If a step shows that an earlier one was wrong (e.g. the fix doesn't make the test pass because the root cause
+  was different), stop and say so. Don't quietly redo earlier steps.
+- With "all steps", run the whole Process and give the Final report.
+
+### Step report (your reply after each step, instead of the Final report)
+1. Step done: number and name. Status: ok / blocked / found a problem with an earlier step
+2. What you did and found, with evidence (command + output, file:line)
+3. Files changed in this step (none for steps 1–3 and 7)
+4. What the next step will do, concretely (e.g. "add test `rejects_unknown_tenant` in test/unit/server.test.js")
+5. Anything the user should decide before you go on
+
 ## Process
 1. **Reproduce.** Turn the symptom into a command or test that shows the failure. If you can't
    reproduce it, stop and report what you tried and what information is missing. Don't guess a fix.

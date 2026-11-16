@@ -45,9 +45,17 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
    made along the way, and docs changed. Don't push or open a PR. I do that (or `/project-open-pr`).
 
 ### Bug pipeline
-1. **sdlc-debugger**: pass the symptom, how to trigger it, and any logs, and the test strategy path if there is one.
-   Tell it to follow the strategy's regression policy: the regression test goes at the lowest layer that would have
-   caught the bug. If it couldn't reproduce the bug, stop and show me what it needs.
+1. **sdlc-debugger, one step at a time** (its Process has 8 steps: reproduce, locate, root cause, regression test,
+   fix, verify, siblings, commit). Pass the symptom, how to trigger it, any logs, the test strategy path if there
+   is one, and "step 1". Tell it to follow the strategy's regression policy: the regression test goes at the lowest
+   layer that would have caught the bug.
+   → **GATE after every step:** show me its step report (what it found, with evidence, files changed, what
+   the next step will do). Wait for my go-ahead or my corrections. Then resume **the same agent** with SendMessage
+   ("continue with step N", plus what I said), so it keeps its findings. If it can't be resumed, start a new one
+   and pass the earlier step reports.
+   - If I say "run to the end", "skip the stops" or "run to step N", pass that ("all steps" / "steps N-M")
+     and stop only where I said.
+   - If it couldn't reproduce the bug, or it reports a problem with an earlier step, stop and show me.
 2. **sdlc-reviewer**: pass the base branch, the spec path if the debugger named a violated R#/E#, and the test
    strategy path if there is one.
 3. **/code-review**, then **GATE:** a summary as in gate 3. If the debugger says a spec was wrong, offer to
