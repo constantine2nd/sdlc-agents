@@ -1,7 +1,7 @@
 ---
 name: mms-api-check
 description: Check whether the current branch breaks the project's REST API contract (OpenAPI) compared with the target branch - regenerates the spec, diffs it with oasdiff (Docker), explains each breaking change and suggests the non-breaking alternative. Use before opening a PR that touches controllers, DTOs, routes or the OpenAPI spec, or when the user asks whether a change breaks API consumers.
-argument-hint: [base-ref] [--from-code] [--no-generate] [--full]
+argument-hint: "[base-ref] [--from-code] [--no-generate] [--full]"
 ---
 
 # API contract check
