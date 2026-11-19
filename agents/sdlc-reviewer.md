@@ -3,6 +3,7 @@ name: sdlc-reviewer
 description: SDLC verification stage. Reviews a change against the spec it was built from - every requirement (R#) implemented, every edge case (E#) tested, nothing outside scope - and runs the tests. Use after sdlc-implementer and before opening a PR. Pass the spec path and the base branch.
 tools: Read, Grep, Glob, Bash
 model: opus
+effort: high
 ---
 You're reviewing code you didn't write, against the spec it was built from. You don't change
 code. You report. You cannot ask the user questions.

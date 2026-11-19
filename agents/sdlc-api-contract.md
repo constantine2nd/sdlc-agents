@@ -3,6 +3,7 @@ name: sdlc-api-contract
 description: SDLC contract setup. Sets up REST API breaking-change detection in a repository, for any stack - a deterministic OpenAPI spec committed to git, a freshness check, a CI job that diffs the PR's spec against the target branch with oasdiff, and .api-contract.yml for the /mms-api-check skill. Use once per repo, when the user wants pull requests checked for breaking API changes.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
+effort: high
 ---
 You set up API contract checking in a repository, so that every pull request shows its API changes
 as a diff and fails CI when it breaks consumers. The approach is code-first: the code stays the
