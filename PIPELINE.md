@@ -3,7 +3,8 @@
 ## Feature pipeline (sdlc- agents)
 
 When I ask to "run the feature pipeline for X", "run the bug pipeline for Y", or to run part of it
-("from spec to review"), run the stages below in order. Use the personal `sdlc-` subagents, one at a time.
+("from spec to review"), run the stages below in order. Use the personal `sdlc-` subagents, one at a time,
+except where a step below says to run two in parallel.
 A project's own CLAUDE.md overrides this section where they conflict.
 
 ### Before starting
@@ -31,18 +32,27 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
    my approval or changes. If I answer open questions, have the spec updated before going on.
 3. **sdlc-test-writer**: pass the spec path, and the test strategy path if there is one. Tell it to put each test in
    the layer, folder and naming the strategy defines, and to cover the layers its Definition of Done asks for.
-   Continue only if the new tests fail for the right reason and the existing tests still pass.
+   Tell it not to build a reference implementation: it checks that its tests compile against the spec's interfaces
+   and fail for the right reason, run against the base branch in a separate git worktree. Continue only if the new
+   tests fail for the right reason and the existing tests still pass.
 4. **sdlc-implementer**: pass the spec path. If its status is "blocked", or it reports test disputes or spec gaps,
    stop and show them to me.
-5. **sdlc-reviewer**: pass the spec path, the base branch, and the test strategy path if there is one. Tell it to
-   check that new tests sit in the right layer and meet the strategy's Definition of Done. If the verdict is FAIL, send the findings to
-   sdlc-implementer once, then review again. If it still fails, stop and show me.
-6. **/code-review** on the branch. Show me confirmed findings, and fix them only after I agree.
+   - **Steps 3 and 4 in parallel** when the spec fixes the interfaces the tests use (names, signatures, texts):
+     the test-writer touches only test files, the implementer only production code, neither reads the other's
+     work. When both are done, run the tests: a failure is a code bug (back to the implementer) or a test/spec
+     dispute (show me). With a spec that leaves interfaces open, run them one after the other.
+5. **sdlc-reviewer** and 6. **/code-review**, **in parallel**, on the same commit.
+   - sdlc-reviewer: pass the spec path, the base branch, and the test strategy path if there is one. Tell it to
+     check that new tests sit in the right layer and meet the strategy's Definition of Done.
+   - /code-review on the branch.
+   - Then one fix round: show me the confirmed /code-review findings together with the reviewer's verdict, and
+     once I agree, send both lists to sdlc-implementer at once. Review again (both, in parallel). If it still
+     fails, stop and show me.
    If the repo has an API contract (`.api-contract.yml` or a committed OpenAPI spec), also run **/mms-api-check**
    and include its verdict and any breaking changes at gate 3.
 7. **sdlc-doc-writer**: pass the spec path and the base branch.
    → **GATE 3:** show me a summary: commits on the branch, R#/E# coverage, test results, the assumptions
-   made along the way, and docs changed. Don't push or open a PR. I do that (or `/project-open-pr`).
+   made along the way, and docs changed. Don't push or open a PR. I do that (or the project's `/project-integrate`).
 
 ### Bug pipeline
 1. **sdlc-debugger, one step at a time** (its Process has 8 steps: reproduce, locate, root cause, regression test,
@@ -56,15 +66,19 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
    - If I say "run to the end", "skip the stops" or "run to step N", pass that ("all steps" / "steps N-M")
      and stop only where I said.
    - If it couldn't reproduce the bug, or it reports a problem with an earlier step, stop and show me.
-2. **sdlc-reviewer**: pass the base branch, the spec path if the debugger named a violated R#/E#, and the test
-   strategy path if there is one.
-3. **/code-review**, then **GATE:** a summary as in gate 3. If the debugger says a spec was wrong, offer to
-   update it with sdlc-spec-writer.
+2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**: pass the reviewer the base branch, the spec path if
+   the debugger named a violated R#/E#, and the test strategy path if there is one. One fix round with both
+   lists, as in the feature pipeline, then **GATE:** a summary as in gate 3. If the debugger says a spec was
+   wrong, offer to update it with sdlc-spec-writer.
 
 ### Throughout
 - Each agent only knows what you pass it. Give it the spec path and the facts it needs, not the whole conversation.
+- Models: run sdlc-analyst and sdlc-doc-writer on Sonnet (reading code, writing docs). Spec writer, test writer,
+  implementer, debugger and reviewer stay on the default (Opus).
 - After each stage, report in 2–4 lines: the stage, its status, and anything I need to know. Keep the full
   agent reports for the gates or when I ask.
 - If an agent goes against its own rules (e.g. the implementer edited tests, or the test-writer touched code),
   stop and tell me. Don't continue as if nothing happened.
-- Never skip a gate, even when everything looks fine.
+- Never skip a gate, even when everything looks fine. At gates 1 and 2: when every question has a
+  recommendation and none touches money, data loss, privacy or security, you may go on with the recommendations
+  and list each choice in the stage report, so I can correct it. Otherwise wait for my answers.
