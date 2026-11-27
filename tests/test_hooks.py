@@ -181,6 +181,28 @@ class RunLog(unittest.TestCase):
                 ids = [json.loads(l)["agent_id"] for l in f]
             self.assertEqual(ids, ["a2", "a1"])
 
+    def test_duration_of_a_resumed_agent_excludes_the_idle_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = os.path.join(tmp, "agent.jsonl")
+            def handback(ts, text):
+                return {"timestamp": ts, "message": {"role": "assistant", "model": "m", "content": [
+                    {"type": "tool_use", "name": "SubagentHandback", "input": {"message": text}}]}}
+            rows = [{"timestamp": "2026-11-27T10:00:00Z", "message": {"role": "user", "content": "round 1"}},
+                    handback("2026-11-27T10:02:00Z", "first"),
+                    {"timestamp": "2026-11-27T10:02:01Z", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "content": "delivered"}]}},  # left over from round 1
+                    {"timestamp": "2026-11-27T11:00:00Z", "message": {"role": "user", "content": "round 2"}},
+                    {"type": "api-request-blob", "message": {"role": "assistant", "content": [  # replay, no time
+                        {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "first"}}]}},
+                    handback("2026-11-27T11:00:30Z", "Verdict: PASS")]
+            with open(transcript, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows))
+            run(RUN_LOG, {"agent_type": "sdlc-reviewer", "agent_id": "a1", "cwd": "/work/app",
+                          "agent_transcript_path": transcript}, {"SDLC_RUNS_DIR": tmp, "CLAUDE_PROJECT_DIR": "/work/app"})
+            with open(os.path.join(tmp, "app.jsonl")) as f:
+                record = json.loads(f.readline())
+            self.assertEqual((record["duration_s"], record["rounds"], record["verdict"]), (150.0, 2, "PASS"))
+
     def test_never_fails_the_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = {"agent_type": "sdlc-implementer", "agent_transcript_path": "/does/not/exist", "cwd": tmp}

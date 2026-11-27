@@ -53,6 +53,7 @@ def worked_in(paths):
 
 def summarize(transcript_path):
     models, usage, times, last, paths = [], {}, [], "", []
+    rounds, round_start, round_end = [], None, None  # a resumed agent has one round per hand-back
     with open(transcript_path, encoding="utf-8") as f:
         for line in f:
             try:
@@ -62,6 +63,12 @@ def summarize(transcript_path):
             t = parse_time(row.get("timestamp"))
             if t:
                 times.append(t)
+                message = row.get("message")
+                prompt = isinstance(message, dict) and message.get("role") == "user" and isinstance(message.get("content"), str)
+                if round_start is None and (prompt or not rounds):
+                    round_start = t  # a round starts at the agent's prompt, not at rows left over from the last one
+                if round_start is not None:
+                    round_end = t
             message = row.get("message")
             if not isinstance(message, dict) or message.get("role") != "assistant":
                 continue
@@ -84,11 +91,17 @@ def summarize(transcript_path):
                     if isinstance(command, str):
                         paths.extend(ABS_PATH.findall(command))
                 # newer Claude Code versions deliver the subagent's final report as a SubagentHandback tool call
-                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "SubagentHandback":
+                if (t and isinstance(block, dict) and block.get("type") == "tool_use"
+                        and block.get("name") == "SubagentHandback"):  # untimed rows replay old requests
                     handback = (block.get("input") or {}).get("message")
                     if isinstance(handback, str) and handback.strip():
                         last = handback
-    return models, usage, (min(times) if times else None), (max(times) if times else None), last, worked_in(paths)
+                    if round_start is not None:
+                        rounds.append((round_end - round_start).total_seconds())
+                    round_start = None
+    if round_start is not None and round_end is not None:
+        rounds.append((round_end - round_start).total_seconds())
+    return models, usage, (min(times) if times else None), (max(times) if times else None), last, worked_in(paths), rounds
 
 
 def main():
@@ -111,7 +124,7 @@ def main():
     }
     path = data.get("agent_transcript_path")
     if path and os.path.isfile(path):
-        models, usage, start, end, last, repo = summarize(path)
+        models, usage, start, end, last, repo, rounds = summarize(path)
         if repo:  # name the log after the repository the agent worked in, not where the session started
             record["project"] = os.path.basename(repo)
             record["repo"] = repo
@@ -119,7 +132,9 @@ def main():
             "model": ", ".join(models) or None,
             "started": start.isoformat(timespec="seconds") if start else None,
             "ended": end.isoformat(timespec="seconds") if end else None,
-            "duration_s": round((end - start).total_seconds(), 1) if start and end else None,
+            # active time: the sum of each round (start to hand-back), not the idle wait between rounds
+            "duration_s": round(sum(rounds), 1) if rounds else None,
+            "rounds": len(rounds),
             "tokens": {
                 "input": usage.get("input_tokens", 0),
                 "cache_write": usage.get("cache_creation_input_tokens", 0),
