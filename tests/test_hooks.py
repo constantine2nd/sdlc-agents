@@ -121,7 +121,7 @@ class GuardBash(unittest.TestCase):
                 "cat bin/sdlc-tidy", "cat bin/sdlc-tidy | head", "ls ~/.claude/bin/sdlc-tidy",
                 "grep -rn sdlc-tidy README.md", "grep -rn rebase README.md", "grep -n rebase PIPELINE.md",
                 "git log -p bin/sdlc-tidy", "git diff main -- bin/sdlc-tidy", "git log --grep rebase",
-                "git show HEAD:bin/sdlc-tidy | head -50", "git grep -n rebase -- hooks/", "git blame bin/sdlc-tidy",
+                "git show HEAD:bin/sdlc-tidy | head -50", "git blame bin/sdlc-tidy",  # A3: git grep moved to denied
                 "cd /x && git log --oneline --grep sdlc-tidy", "echo git rebase", "echo 'sdlc-tidy x'",
                 r"printf '%s\n' 'git rebase main'", "wc -l bin/sdlc-tidy; head -5 bin/sdlc-tidy",
                 "test -x bin/sdlc-tidy && echo ok", "git log --oneline --grep pull",
@@ -158,11 +158,15 @@ class GuardBash(unittest.TestCase):
             "git -c pull.rebase=false pull", "git 2>/dev/null pull", "/usr/lib/git-core/git-pull",
             "cd x && git pull origin main", "git -C /x pull"))
 
-    def test_read_only_forms_with_forbidden_characters_are_denied(self):  # Covers: R21, E27
+    def test_read_only_forms_with_forbidden_characters_are_denied(self):  # Covers: R21, E27, E34
         self.assertDenied((
             "cat bin/sdlc-tidy > /tmp/copy", "rg rebase README.md", "less bin/sdlc-tidy",
             'grep -E "rebase|fixup" README.md', "git grep -O'sh -c x' rebase", "find . -name sdlc-tidy",
-            "sed -n 1p bin/sdlc-tidy", "python3 -m py_compile bin/sdlc-tidy", "grep rebase README.md &"))
+            "sed -n 1p bin/sdlc-tidy", "python3 -m py_compile bin/sdlc-tidy", "grep rebase README.md &",
+            # A3 (E34): git grep with a trigger word is never a read-only use
+            "git grep -n rebase -- hooks/", "git grep rebase", "git grep -nO'sh -c x' rebase", "git grep -iOless rebase",
+            "git grep --open=less rebase", "git grep --open-files=less rebase",
+            "git grep --open-files-in-pager=less rebase"))
 
     def test_main_session_may_tidy(self):  # Covers: R21
         for agent in ("", "Explore"):

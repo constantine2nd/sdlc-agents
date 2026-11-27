@@ -20,8 +20,14 @@ PROGRESS = "sdlc-tidy: running tests: "
 INTERRUPTED = "sdlc-tidy: interrupted; nothing was changed"
 TAG = "sdlc/x/raw"
 
-# R25: no global or system git config, and nothing from the caller's GIT_* environment.
-ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+# R3 (A3): the repository-location variables. Only the M28 test sets them, on purpose.
+REPO_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+                      "GIT_IMPLICIT_WORK_TREE")
+
+# R25: no global or system git config, and nothing from the caller's GIT_* environment (which includes every
+# R3 repository-location variable).
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in REPO_LOCATION_VARS}
 ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
 
@@ -428,6 +434,60 @@ class Prechecks(TidyCase):
             before = repo.before()
             self.assertRefused(repo.tidy("x"), "already exists", repo, before, tag_made=True)
             self.assertEqual(repo.sha("refs/tags/" + TAG), kept)
+
+    def test_repository_location_variables_are_refused(self):  # Covers: R3, R16, E32
+        cases = (("GIT_DIR", "{repo}/.git"), ("GIT_WORK_TREE", "{repo}"), ("GIT_INDEX_FILE", "{repo}/.git/index"),
+                 ("GIT_COMMON_DIR", "{repo}/.git"), ("GIT_NAMESPACE", "x"), ("GIT_DIR", ""))
+        for name, value in cases:
+            for mode in (["x", "--no-tests"], ["x", "--show"]):
+                with self.subTest(variable=name, value=value, args=mode), TidyRepo() as repo:
+                    standard(repo)
+                    raw = repo.sha("HEAD")
+                    before = repo.before()
+                    out = repo.tidy(*mode, env={name: value.format(repo=repo.dir)})
+                    lines = self.assertRefused(out, "the environment sets", repo, before)
+                    self.assertIn(name, lines[0])
+                    self.assertEqual(repo.sha("refs/heads/feature/x"), raw)  # the real branch did not move
+
+    def test_default_base_is_the_branch_not_a_same_named_tag(self):  # Covers: R3, R28, E35
+        with self.subTest("a tag named main"), TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            empty_tree = repo.git("hash-object", "-t", "tree", "--stdin", input="")
+            orphan = repo.git("commit-tree", empty_tree, "-m", "orphan", env=repo._dates())
+            repo.git("tag", "main", orphan)  # "main" is now ambiguous; a short name would pick the tag
+            out = self.assertTidied(repo.tidy("x"))
+            self.assertIn("  7 commits → 4", out.stdout.splitlines())
+            self.assertEqual(len(repo.commits("refs/heads/main..refs/heads/feature/x")), 4)
+            self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
+        with self.subTest("an orphan feature branch"), TidyRepo() as repo:
+            empty_tree = repo.git("hash-object", "-t", "tree", "--stdin", input="")
+            orphan = repo.git("commit-tree", empty_tree, "-m", "orphan", env=repo._dates())
+            repo.git("checkout", "-q", "-B", "feature/x", orphan)
+            before = repo.before()
+            lines = self.assertRefused(repo.tidy("x", "--no-tests"), "no common history", repo, before)
+            self.assertTrue(lines[0].startswith(PREFIX + "refs/heads/main and "), lines[0])
+
+    def test_tag_name_clash_is_refused_before_any_work(self):  # Covers: R5, R19, E33
+        for clash in ("sdlc", "sdlc/x", "sdlc/x/raw/old"):
+            with self.subTest(clash=clash), TidyRepo() as repo:
+                standard(repo)
+                repo.git("tag", clash, "main")
+                ref = "refs/tags/" + clash
+                ran = os.path.join(repo.tmp, "ran")
+                before = repo.before()
+                with self.subTest("--show notes the clash"):
+                    out = repo.tidy("x", "--show")
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertIn(f"  note: tag {TAG} cannot be created ({ref} exists); sdlc-tidy x would refuse",
+                                  out.stdout.splitlines())
+                    self.assertEqual(repo.snapshot(), before)
+                with self.subTest("the tidy refuses before the rewrite and the tests"):
+                    out = repo.tidy("x", "--test-cmd", f"touch {shlex.quote(ran)}")
+                    lines = self.assertRefused(out, "cannot be created", repo, before)
+                    self.assertIn(f": {ref} exists", lines[0])
+                    self.assertNotIn(PROGRESS, out.stderr)
+                    self.assertFalse(os.path.exists(ran), "the test command ran before the clash was refused")
 
     def test_dirty_tree_is_refused_but_ignored_files_are_fine(self):  # Covers: R6, E2
         cases = {"modified": ("x.py", False), "staged": ("x.py", True), "untracked": ("new.txt", False)}
@@ -994,7 +1054,7 @@ class Summary(TidyCase):
                 # A2 (R28): fully qualified refs, and the log command ends with --
                 f"  see it again:  git log --graph --oneline --boundary {base}..refs/heads/feature/x "
                 f"{base}..refs/tags/{TAG} --",
-                "                 sdlc-tidy x --show",
+                "                 ~/.claude/bin/sdlc-tidy x --show",  # A3: the installed path
                 f"  undo:          git reset --hard refs/tags/{TAG}",
                 "  push (yours):  git push --force-with-lease origin refs/heads/feature/x",
                 f"                 git push origin refs/tags/{TAG}",
@@ -1091,6 +1151,38 @@ class Summary(TidyCase):
             self.assertEqual(out.stdout.splitlines()[0], f"sdlc-tidy: tests next to {TAG}; nothing changed")
             self.assertIn(f"  final files identical to {TAG} ✓", out.stdout.splitlines())
 
+    def test_printed_commands_repeat_base_and_allow_mixed(self):  # Covers: R18, R19, E36
+        def run_it(stdout):
+            return [l for l in stdout.splitlines() if l.startswith("  run it:")]
+
+        def see_again_second_line(stdout):
+            lines = stdout.splitlines()
+            i = next(k for k, l in enumerate(lines) if l.startswith("  see it again:  "))
+            return lines[i + 1]
+
+        flags = ["--base", "main", "--allow-mixed"]
+        with self.subTest("with --base and --allow-mixed"), TidyRepo() as repo:
+            standard(repo)
+            out = repo.tidy("x", "--show", *flags)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(run_it(out.stdout), ["  run it:        ~/.claude/bin/sdlc-tidy x --base main --allow-mixed"])
+            expected = "                 ~/.claude/bin/sdlc-tidy x --show --base main --allow-mixed"
+            out = self.assertTidied(repo.tidy("x", *flags))
+            self.assertEqual(see_again_second_line(out.stdout), expected)
+            out = repo.tidy("x", "--show", *flags)  # the after-view
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.splitlines()[0], f"sdlc-tidy: feature/x next to {TAG}; nothing changed")
+            self.assertEqual(see_again_second_line(out.stdout), expected)
+        with self.subTest("defaulted base: no --base printed"), TidyRepo() as repo:
+            standard(repo)
+            out = repo.tidy("x", "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(len(run_it(out.stdout)), 1)
+            self.assertNotIn("--base", run_it(out.stdout)[0])
+            out = self.assertTidied(repo.tidy("x"))
+            self.assertNotIn("--base", see_again_second_line(out.stdout))
+            self.assertEqual(see_again_second_line(out.stdout), "                 ~/.claude/bin/sdlc-tidy x --show")
+
     def test_summary_failure_after_the_update_is_a_warning(self):  # Covers: R26, E25
         with TidyRepo() as repo:
             standard(repo)
@@ -1156,7 +1248,9 @@ class Show(TidyCase):
                 f"    {s(c['C'])} + {s(c['FC'])}  Implement x",
                 f"    {s(c['D'])}  Document x",
             ])
-            self.assertIn("  run it:        sdlc-tidy x", lines)
+            self.assertIn("  run it:        ~/.claude/bin/sdlc-tidy x", lines)  # A3: exactly this line
+            self.assertFalse(any(l.startswith("  run it:") and l != "  run it:        ~/.claude/bin/sdlc-tidy x"
+                                 for l in lines), lines)
             self.assertNotIn("note:", out.stdout)
             self.assertEqual(repo.snapshot(), before)
             self.assertFalse(repo.tag_exists())
