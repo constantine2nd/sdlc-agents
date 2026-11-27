@@ -1,5 +1,5 @@
 # Tidy the branch history at gate 3 (`bin/sdlc-tidy`)
-Status: approved at gate 2; Amendment 1 (fix round); Amendment 2 (strict guard, ref fixes); Amendment 3 (final review fixes) · Author: sdlc-spec-writer · Date: 2026-11-27
+Status: approved at gate 2; Amendment 1 (fix round); Amendment 2 (strict guard, ref fixes); Amendment 3 (final review fixes); merged with known issues (see "Known issues") · Author: sdlc-spec-writer · Date: 2026-11-27
 
 Amendment 1 changes R2, R4, R9, R11, R12, R16, R17, R18, R20 and R21, and adds R26, R27, E20-E29, M27 and the
 "Amendment 1" section (separate steps for the test writer and the implementer). Changed or new items are marked (A1).
@@ -1096,7 +1096,13 @@ I7. Full run: `python3 -m unittest discover -s tests -v` passes.
 - **(A2, new) The `--show` exception is strict on characters** (`A-Z a-z 0-9 . _ / ~ ^ @ -` and spaces). So a slug or
   ref with other characters cannot be previewed by an agent. The orchestrator can still do it.
 - **(A2, changed) Still not caught**, because the command never contains the trigger words:
-  - words built at run time (`$'\x72ebase'`, `re{b,}ase`, `${A}base`, `printf … | sh`);
+  - words built at run time (`$'\x72ebase'`, `re{b,}ase`, `${A}base`, `printf … | sh`). (Gate 3) The same class
+    includes:
+    - a backslash-newline inside a trigger word (`git reb\` + newline + `ase`): the trigger removes the backslash
+      but keeps the newline;
+    - `$'..'` fragments and `${X}` inside the word (`git rebas$'e'`, `git reb${X}ase`);
+    - case variants on case-insensitive file systems (`SDLC-TIDY` on macOS runs the script, but the trigger is
+      case-sensitive);
   - scripts and programs that run a rebase or pull without naming it on the command line (`./do.sh`, `python -c`
     building the string, a Makefile target);
   - git aliases and config set up before the session (an existing `alias.r = rebase` used as `git r`, or a
@@ -1116,6 +1122,25 @@ I7. Full run: `python3 -m unittest discover -s tests -v` passes.
 - **`.sdlc/test-cmd` must be committed or git-ignored.** An untracked one makes the tree dirty (R6). The README says so.
 - **PIPELINE.md and README.md edits are part of the implementation.** In this repo PIPELINE.md is the orchestration
   itself. The doc writer may polish README wording afterwards but must keep the phrases the Docs tests check.
+
+## Known issues (recorded at gate 3, not fixed on this branch)
+The branch merges with these known issues. None of them adds a requirement here; each has a planned home.
+- **K1.** The guard denies an agent's commit whose message mentions pull, rebase or sdlc-tidy (for example "Add
+  pull-to-refresh") with a "stop" reason, and PIPELINE.md does not tell the orchestrator to make that commit instead.
+  → spec 2 (the agents stop committing; the orchestrator commits).
+- **K2.** The printed commands do not shell-quote the slug, branch, tag and remote (only `--base` is quoted).
+  → follow-up branch.
+- **K3.** An invalid regex in `.sdlc/test-paths`, or a `.sdlc/test-cmd` that is not UTF-8, gives a Python traceback
+  instead of a refusal line (R20). → follow-up branch.
+- **K4.** The printed push assumes the remote branch has the same name (it ignores `branch.<b>.merge`), and it uses a
+  bare `--force-with-lease`, not pinned to the raw sha. → follow-up branch.
+- **K5.** The printed path `~/.claude/bin/sdlc-tidy` ignores `CLAUDE_CONFIG_DIR`, which install.sh honours.
+  → follow-up branch.
+- **K6 (pre-existing, priority).** `test_patterns` in guard.py crashes on an invalid regex in `.sdlc/test-paths`. A
+  hook that crashes does not block, so rule 3 (the implementer may not edit tests or the spec) fails open, and
+  sdlc-tidy now reuses that code. → follow-up branch, first.
+- Existing follow-ups, unchanged: Q5 (rules 1 and 2 still match raw text) and Q7 (a one-word `fixup! main` subject:
+  git falls back to prefix matching, while the script refuses).
 
 ## Open questions
 None open. Answered at gate 2:
