@@ -167,6 +167,20 @@ class RunLog(unittest.TestCase):
             with open(os.path.join(tmp, name + ".jsonl")) as f:
                 self.assertEqual(json.loads(f.readline())["repo"], repo)
 
+    def test_one_line_per_agent_when_the_stop_hook_fires_twice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = os.path.join(tmp, "agent.jsonl")
+            with open(transcript, "w") as f:
+                f.write(json.dumps({"timestamp": "2026-11-27T10:00:00Z", "message": {"role": "assistant",
+                        "model": "m", "content": "Verdict: PASS"}}))
+            env = {"SDLC_RUNS_DIR": tmp, "CLAUDE_PROJECT_DIR": "/work/app"}
+            for agent_id in ("a1", "a2", "a1"):
+                run(RUN_LOG, {"agent_type": "sdlc-reviewer", "agent_id": agent_id, "cwd": "/work/app",
+                              "agent_transcript_path": transcript}, env)
+            with open(os.path.join(tmp, "app.jsonl")) as f:
+                ids = [json.loads(l)["agent_id"] for l in f]
+            self.assertEqual(ids, ["a2", "a1"])
+
     def test_never_fails_the_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = {"agent_type": "sdlc-implementer", "agent_transcript_path": "/does/not/exist", "cwd": tmp}

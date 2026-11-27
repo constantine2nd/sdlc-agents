@@ -132,8 +132,25 @@ def main():
         record["summary"] = next((l.strip() for l in last.splitlines() if l.strip()), "")[:200]
     folder = os.environ.get("SDLC_RUNS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "sdlc-runs")
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, record["project"] + ".jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    target = os.path.join(folder, record["project"] + ".jsonl")
+    kept = []
+    if record.get("agent_id") and os.path.isfile(target):
+        # the stop hook can fire more than once for one agent: keep one line per agent, the latest
+        with open(target, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    same = json.loads(line).get("agent_id") == record["agent_id"]
+                except ValueError:
+                    same = False
+                if not same:
+                    kept.append(line if line.endswith("\n") else line + "\n")
+        kept.append(json.dumps(record, ensure_ascii=False) + "\n")
+        with open(target + ".tmp", "w", encoding="utf-8") as f:
+            f.writelines(kept)
+        os.replace(target + ".tmp", target)
+    else:
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":
