@@ -66,7 +66,7 @@ GIT_PULL = re.compile(r"\bgit\b.*\bpull\b", re.S)
 QUOTES = {ord(c): None for c in "'\"\\"}
 READ_ONLY = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "diff", "cmp", "readlink",
              "realpath", "basename", "dirname", "echo", "printf", "test", "cd", "pwd"}
-GIT_READ_ONLY = {"log", "show", "diff", "status", "grep", "blame"}
+GIT_READ_ONLY = {"log", "show", "diff", "status", "blame"}
 SEPARATOR = re.compile(r"\|\||&&|[|;]")
 NOT_READ_ONLY_CHARS = set("$`<>()\n")
 SHOW_CHARS = re.compile(r"[A-Za-z0-9._/~^@ -]+")
@@ -97,8 +97,6 @@ def read_only_use(command):
             return False
         if words[0] == "git":
             if len(words) < 2 or words[1] not in GIT_READ_ONLY:
-                return False
-            if words[1] == "grep" and any(w.startswith(("-O", "--open-files-in-pager")) for w in words[2:]):
                 return False
         elif words[0] not in READ_ONLY:
             return False
@@ -165,7 +163,7 @@ def main():
         if rule4_violation(command):
             deny(f"{agent} may not rebase, pull, or run sdlc-tidy other than a plain `sdlc-tidy <slug> --show`. A command "
                  "that mentions rebase, sdlc-tidy or git pull passes only as a plain read-only command (cat, grep, "
-                 "git log/show/diff/status/grep/blame, ...). Stop and report: the orchestrator does this at the final gate.")
+                 "git log/show/diff/status/blame, ...). Stop and report: the orchestrator does this at the final gate.")
         return
 
     if tool in EDIT_TOOLS and agent == "sdlc-implementer":

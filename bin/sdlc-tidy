@@ -33,6 +33,9 @@ OVERRIDES = [
 ]
 READ = ["--no-pager", "-c", "log.showSignature=false", "-c", "color.ui=never"]
 ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+                      "GIT_IMPLICIT_WORK_TREE")
 OPERATIONS = [("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
               ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect")]
 FIXUP = "fixup! "
@@ -149,9 +152,18 @@ class Repo:
 
 # --- pre-checks (R2, R3) ---------------------------------------------------------------------------------------------
 
+def check_location_variables():
+    """R3 (A3): refuse if any repository-location variable is present, even empty (M28)."""
+    present = [name for name in LOCATION_VARIABLES if name in os.environ]
+    if present:
+        raise Refused(f"the environment sets {', '.join(present)}; unset it: sdlc-tidy finds the repository from the "
+                      "current folder")
+
+
 def check_slug(slug):
+    env = {k: v for k, v in os.environ.items() if k not in LOCATION_VARIABLES}  # no git call inherits them
     valid = "/" not in slug and not slug.startswith("-") and subprocess.run(
-        ["git", "check-ref-format", f"refs/tags/sdlc/{slug}/raw"], capture_output=True).returncode == 0
+        ["git", "check-ref-format", f"refs/tags/sdlc/{slug}/raw"], capture_output=True, env=env).returncode == 0
     if not valid:
         raise Refused(f'"{slug}" is not a valid slug (one path component, not starting with -, and '
                       f"refs/tags/sdlc/{slug}/raw must be a valid ref)")
@@ -162,6 +174,7 @@ class Context:
 
 
 def prechecks(args):
+    check_location_variables()
     inside = git(os.getcwd(), "rev-parse", "--is-inside-work-tree", check=False)
     if inside.returncode != 0 or inside.stdout.strip() != "true":
         raise Refused("not inside a git work tree")
@@ -180,8 +193,8 @@ def prechecks(args):
         if not repo.ok("rev-parse", "--verify", "-q", f"{base_ref}^{{commit}}"):
             raise Refused(f"--base {base_ref} is not a commit")
     else:
-        base_ref = next((b for b in ("main", "master") if repo.ok("rev-parse", "--verify", "-q", f"refs/heads/{b}")),
-                        None)
+        base_ref = next((b for b in ("refs/heads/main", "refs/heads/master")
+                         if repo.ok("rev-parse", "--verify", "-q", b)), None)
         if base_ref is None:
             raise Refused("no base: neither main nor master exists; pass --base <ref>")
     mb = repo.git("merge-base", "HEAD", base_ref, check=False)
@@ -190,7 +203,23 @@ def prechecks(args):
     ctx = Context()
     ctx.repo, ctx.branch, ctx.base_ref, ctx.base = repo, branch, base_ref, mb.stdout.strip()
     ctx.slug, ctx.tag = args.slug, f"sdlc/{args.slug}/raw"
+    # R18 (A3): the printed sdlc-tidy commands repeat the flags the user gave
+    ctx.flags = ((f" --base {shlex.quote(args.base)}" if args.base is not None else "")
+                 + (" --allow-mixed" if args.allow_mixed else ""))
     return ctx
+
+
+def tag_clash(ctx):
+    """R5 (A3): the first ref that keeps refs/tags/<tag> from being created, as (ref, sha), or None."""
+    repo = ctx.repo
+    for ref in ("refs/tags/sdlc", f"refs/tags/sdlc/{ctx.slug}"):
+        if repo.ok("show-ref", "--verify", "--quiet", ref):
+            return ref, repo.out("rev-parse", ref)
+    below = repo.out("for-each-ref", "--count=1", "--format=%(refname) %(objectname)", f"refs/tags/{ctx.tag}/")
+    if below:
+        ref, sha = below.split(" ", 1)
+        return ref, sha
+    return None
 
 
 def is_squash_or_amend(subject):
@@ -527,7 +556,7 @@ def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note)
         lines.append(f"    {tidy} ← {fold(repo, orig, fixups)}  {orig.subject}")
     lines += ["",
               f"  see it again:  git log --graph --oneline --boundary {b}..refs/heads/{branch} {b}..refs/tags/{tag} --",
-              f"                 sdlc-tidy {slug} --show",
+              f"                 ~/.claude/bin/sdlc-tidy {slug} --show{ctx.flags}",
               f"  undo:          git reset --hard refs/tags/{tag}",
               f"  push (yours):  git push --force-with-lease {remote} refs/heads/{branch}",
               f"                 git push {remote} refs/tags/{tag}"]
@@ -546,9 +575,13 @@ def preview(ctx, commits, plan):
               "  fold map (original + fixups, to be folded):"]
     for orig, fixups in plan:
         lines.append(f"    {fold(repo, orig, fixups)}  {orig.subject}")
-    lines += ["", f"  run it:        sdlc-tidy {ctx.slug}"]
-    if repo.tag_exists(ctx.tag):
+    lines += ["", f"  run it:        ~/.claude/bin/sdlc-tidy {ctx.slug}{ctx.flags}"]
+    exists = repo.tag_exists(ctx.tag)
+    clash = None if exists else tag_clash(ctx)
+    if exists:
         lines.append(f"  note: tag {ctx.tag} already exists; sdlc-tidy {ctx.slug} would refuse")
+    elif clash:
+        lines.append(f"  note: tag {ctx.tag} cannot be created ({clash[0]} exists); sdlc-tidy {ctx.slug} would refuse")
     print("\n".join(lines))
 
 
@@ -594,6 +627,10 @@ def tidy(args, ctx):
     if repo.tag_exists(ctx.tag):
         at = repo.short(repo.out("rev-parse", f"refs/tags/{ctx.tag}"))
         raise Refused(f"tag {ctx.tag} already exists (at {at}); choose another slug or remove the tag yourself")
+    clash = tag_clash(ctx)
+    if clash:
+        raise Refused(f"tag {ctx.tag} cannot be created: {clash[0]} exists (at {repo.short(clash[1])}); "
+                      "choose another slug or remove that ref yourself")
     check_clean(repo)
     cmd = test_command(args, repo)
     plan = make_plan(repo, commits, ctx.base, ctx.branch, args.allow_mixed)

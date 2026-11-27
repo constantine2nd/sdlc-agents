@@ -156,7 +156,7 @@ sdlc-tidy: tidied feature/x; raw history kept as sdlc/x/raw
     c5ce833 ← 1e62a82  Document x
 
   see it again:  git log --graph --oneline --boundary 4ee37c2..refs/heads/feature/x 4ee37c2..refs/tags/sdlc/x/raw --
-                 sdlc-tidy x --show
+                 ~/.claude/bin/sdlc-tidy x --show
   undo:          git reset --hard refs/tags/sdlc/x/raw
   push (yours):  git push --force-with-lease origin refs/heads/feature/x
                  git push origin refs/tags/sdlc/x/raw
