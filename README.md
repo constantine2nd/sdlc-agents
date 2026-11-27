@@ -83,8 +83,9 @@ Every agent declares two hooks in its own frontmatter, so they run only while an
 main session:
 
 - [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies `git push`, `gh pr create` / `merge` and `git commit` on
-  main or master for every sdlc agent. It also denies every sdlc agent `git rebase` and any `sdlc-tidy` run other than
-  the read-only `sdlc-tidy <slug> --show`. It denies the implementer any edit to test files or `docs/specs/`. Test paths
+  main or master for every sdlc agent. It also denies every sdlc agent `git rebase`, a `git pull` that rebases, and any
+  `sdlc-tidy` run other than the read-only `sdlc-tidy <slug> --show`. It reads commands as shell words, so a commit
+  message, heredoc or comment that mentions them is fine. It denies the implementer any edit to test files or `docs/specs/`. Test paths
   have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a project can list its own regular
   expressions in `.sdlc/test-paths`.
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
