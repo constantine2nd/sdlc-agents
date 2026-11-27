@@ -261,6 +261,14 @@ class Usage(TidyCase):
                     out = repo.tidy(slug, "--no-tests")
                     self.assertRefused(out, "is not a valid slug", repo, before)
                     self.assertEqual(repo.git("tag", "-l"), "")
+            # A1 (E16): a slug starting with "-". `sdlc-tidy -- --show` is a real run that looks like a --show run.
+            for args in (["--", "--show"], ["--", "-x"]):
+                with self.subTest(args=args):
+                    out = repo.tidy(*args)
+                    self.assertRefused(out, "is not a valid slug", repo, before)
+                    self.assertFalse(repo.tag_exists("sdlc/--show/raw"))
+                    self.assertFalse(repo.tag_exists("sdlc/-x/raw"))
+                    self.assertEqual(repo.git("tag", "-l"), "")
 
 
 class Prechecks(TidyCase):
@@ -370,6 +378,35 @@ class Prechecks(TidyCase):
             self.assertNothingToTidy(out, repo)
             self.assertEqual(repo.snapshot(), before)
             self.assertFalse(repo.tag_exists())
+
+    def test_nothing_to_tidy_notes_squash_and_amend(self):  # Covers: R4, E26
+        note = "  note: 2 squash!/amend! commits are not folded; sdlc-tidy folds only fixup! commits"
+        with TidyRepo() as repo:
+            c = standard(repo, fixups=False)
+            repo.write({"x.py": "impl v2\n"})
+            repo.git("add", "x.py")
+            repo.git("commit", "-q", f"--squash={c['C']}", "-m", "more", env=repo._dates())
+            repo.write({"tests/test_x.py": "test v2\n"})
+            repo.git("add", "tests/test_x.py")
+            repo.git("commit", "-q", f"--fixup=amend:{c['B']}", env=dict(repo._dates(), GIT_EDITOR=":"))
+            base = repo.short(repo.merge_base())
+            n1 = f"sdlc-tidy: nothing to tidy on feature/x (no fixup! commits after {base})"
+            before = repo.before()
+            for args in (["x"], ["x", "--show"]):
+                with self.subTest(args=args):
+                    out = repo.tidy(*args)
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertEqual(out.stdout.splitlines(), [n1, note])
+                    self.assertEqual(repo.snapshot(), before)
+                    self.assertFalse(repo.tag_exists())
+        with self.subTest("no squash!/amend! commits: no note"), TidyRepo() as repo:
+            standard(repo, fixups=False)
+            base = repo.short(repo.merge_base())
+            for args in (["x"], ["x", "--show"]):
+                out = repo.tidy(*args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.splitlines(),
+                                 [f"sdlc-tidy: nothing to tidy on feature/x (no fixup! commits after {base})"])
 
     def test_rerun_after_success_says_nothing_to_tidy(self):  # Covers: R4, R5, E5
         with TidyRepo() as repo:
@@ -531,6 +568,34 @@ class Plan(TidyCase):
                 self.assertIn(f"    {repo.short(new[0])} ← {repo.short(a)} + {repo.short(f1)} + {repo.short(f2)}"
                               f"  Add spec for x", fold_lines(out.stdout, SUMMARY_FOLD_HEADER))
 
+    def test_prefix_matching_an_earlier_fixup_is_ambiguous(self):  # Covers: R9, E23
+        with TidyRepo() as repo:
+            a = repo.commit({"x.py": "impl v1\n"}, "Implement x")
+            repo.fixup(a, {"x.py": "impl v2\n"})  # "fixup! Implement x"
+            c = repo.commit({"c.py": "c v1\n"}, "fixation")
+            repo.commit({"c.py": "c v2\n"}, "fixup! fix")  # "fix" prefixes F1's subject (root A) and C's
+            before = repo.before()
+            for args in (["x"], ["x", "--show"]):
+                with self.subTest(args=args):
+                    lines = self.assertRefused(repo.tidy(*args), "matches more than one commit", repo, before)
+                    self.assertIn(repo.short(a), lines[0])
+                    self.assertIn(repo.short(c), lines[0])
+
+    def test_prefix_through_a_fixup_to_the_same_root_is_fine(self):  # Covers: R9
+        with TidyRepo() as repo:
+            a = repo.commit({"x.py": "impl v1\n"}, "Implement x")
+            f1 = repo.fixup(a, {"x.py": "impl v2\n"})
+            f2 = repo.commit({"x.py": "impl v3\n"}, "fixup! Impl")  # prefixes A and F1, both with root A
+            out = self.assertTidied(repo.tidy("x"))
+            new = repo.commits("main..feature/x")
+            self.assertEqual(len(new), 1)
+            self.assertEqual(repo.message(new[0]), repo.message(a))
+            self.assertEqual(repo.show(new[0], "x.py"), "impl v3\n")
+            self.assertIn("  3 commits → 1", out.stdout.splitlines())
+            self.assertEqual(fold_lines(out.stdout, SUMMARY_FOLD_HEADER),
+                             [f"    {repo.short(new[0])} ← {repo.short(a)} + {repo.short(f1)} + {repo.short(f2)}"
+                              f"  Implement x"])
+
     def test_mixed_role_fixup_is_refused_unless_allowed(self):  # Covers: R10, E9
         with self.subTest("spec and code"), TidyRepo() as repo:
             c = standard(repo, fixups=False)
@@ -653,6 +718,64 @@ class Tidy(TidyCase):
             lines = self.assertRefused(repo.tidy("x"), "differ from the raw history", repo, before)
             self.assertIn("  f", lines[1:])
 
+    def test_empty_commit_after_the_fold_is_refused(self):  # Covers: R11, R12, R16, E24 (the M20 trigger)
+        with TidyRepo(base_files={"f": "mid\n", ".gitattributes": "f merge=once\n"}) as repo:
+            s1 = repo.commit({"f": "A\nmid\n"}, "S1")
+            repo.commit({"f": "A\nmid\nB\n"}, "S2")
+            repo.fixup(s1, {"f": "A2\nmid\nB\n"})
+            # Set after the commits. The first call (the fixup step) merges for real, giving "A2\nmid\n"; the second
+            # (the S2 pick) keeps ours, so S2 becomes empty and --empty=drop drops it.
+            mark = os.path.join(repo.tmp, "m")
+            repo.git("config", "merge.once.name", "merges once, then keeps ours")
+            repo.git("config", "merge.once.driver", f"[ -e {mark} ] && exit 0; touch {mark}; git merge-file %A %O %B")
+            before = repo.before()
+            lines = self.assertRefused(repo.tidy("x"), "differs from the plan", repo, before)
+            self.assertIn("2 commits expected, 1 found", lines[0])
+
+    def test_locked_temporary_worktree_is_still_removed(self):  # Covers: R16, E21
+        with TidyRepo() as repo:
+            standard(repo)
+            wt_file = os.path.join(repo.tmp, "wt")
+            cmd = ("wt=$(git worktree list --porcelain | sed -n 's/^worktree //p' | grep sdlc-tidy-); "
+                   f"printf '%s\\n' \"$wt\" > {shlex.quote(wt_file)}; "
+                   "git worktree lock --reason test \"$wt\"; exit 1")
+            before = repo.before()
+            self.assertRefused(repo.tidy("x", "--test-cmd", cmd), "tests failed", repo, before)
+            with open(wt_file, encoding="utf-8") as f:
+                wt = f.read().strip()
+            self.assertIn("sdlc-tidy-", wt, "fixture: the test command did not find the temporary worktree")
+            self.assertFalse(os.path.exists(wt), wt)
+            self.assertEqual(repo.worktrees(), 1)
+            admin = os.path.join(repo.dir, ".git", "worktrees")
+            self.assertEqual(os.listdir(admin) if os.path.isdir(admin) else [], [])
+
+    def _filtered_repo(self, repo, name, smudge):
+        """A stage commit and a fixup changing a.bin, which has `filter=<name>`; the filter is set up afterwards."""
+        stage = repo.commit({"a.bin": "v1\n"}, "Change the data")
+        repo.fixup(stage, {"a.bin": "v2\n"})
+        repo.git("config", f"filter.{name}.clean", "cat")
+        repo.git("config", f"filter.{name}.smudge", smudge)
+        repo.git("config", f"filter.{name}.required", "true")
+        return stage
+
+    def test_lfs_smudge_is_skipped(self):  # Covers: R17, E22
+        with TidyRepo(base_files={".gitattributes": "*.bin filter=fake\n", "a.bin": "v0\n"}) as repo:
+            stage = self._filtered_repo(repo, "fake", 'test "$GIT_LFS_SKIP_SMUDGE" = 1 && cat')
+            raw = repo.sha("HEAD")
+            self.assertTidied(repo.tidy("x"))  # so GIT_LFS_SKIP_SMUDGE=1 reached every checkout
+            new = repo.commits("main..feature/x")
+            self.assertEqual([repo.message(s) for s in new], [repo.message(stage)])
+            self.assertEqual(repo.show(new[0], "a.bin"), "v2\n")
+            self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
+            self.assertEqual(repo.worktrees(), 1)
+
+    def test_failing_required_smudge_filter_refuses_with_m27(self):  # Covers: R27, R16, E22
+        with TidyRepo(base_files={".gitattributes": "*.bin filter=bad\n", "a.bin": "v0\n"}) as repo:
+            self._filtered_repo(repo, "bad", "false")
+            before = repo.before()
+            lines = self.assertRefused(repo.tidy("x"), "git worktree failed:", repo, before)
+            self.assertNotIn("Preparing worktree", lines[0])
+
     def test_failing_tests_refuse_and_change_nothing(self):  # Covers: R14, R16, E12
         with TidyRepo() as repo:
             standard(repo)
@@ -732,28 +855,32 @@ class Tidy(TidyCase):
             self.assertRefused(repo.tidy("x"), "update failed", repo, before)
 
     def test_user_git_config_does_not_change_the_result(self):  # Covers: R11, E17
-        with TidyRepo() as repo:
-            c = standard(repo)
-            raw = repo.sha("HEAD")
-            hooks = os.path.join(repo.tmp, "hooks")
-            os.makedirs(hooks)
-            for hook in ("post-checkout", "pre-commit", "post-rewrite", "reference-transaction", "pre-rebase",
-                         "commit-msg", "prepare-commit-msg"):
-                path = os.path.join(hooks, hook)
-                with open(path, "w") as f:
-                    f.write("#!/bin/sh\nexit 1\n")
-                os.chmod(path, 0o755)
-            for key, value in (("core.hooksPath", hooks), ("commit.gpgsign", "true"), ("gpg.program", "false"),
-                               ("rebase.autoSquash", "false"), ("rebase.instructionFormat", "%s (%an)")):
-                repo.git("config", key, value)
-            self.assertTidied(repo.tidy("x", env={"GIT_EDITOR": "false", "GIT_SEQUENCE_EDITOR": "false"}))
-            new = repo.commits("main..feature/x")
-            originals = [c["A"], c["B"], c["C"], c["D"]]
-            self.assertEqual([repo.message(s) for s in new], [repo.message(s) for s in originals])
-            self.assertEqual([repo.author(s) for s in new], [repo.author(s) for s in originals])
-            self.assertEqual(repo.tree("HEAD"), repo.tree(raw))
-            self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
-            self.assertEqual(repo.worktrees(), 1)
+        # E17 sets rebase.autoSquash=false; A1 adds rebase.autoSquash=true, so both values get a subtest.
+        for autosquash in ("false", "true"):
+            with self.subTest(autosquash=autosquash), TidyRepo() as repo:
+                c = standard(repo)
+                raw = repo.sha("HEAD")
+                hooks = os.path.join(repo.tmp, "hooks")
+                os.makedirs(hooks)
+                for hook in ("post-checkout", "pre-commit", "post-rewrite", "reference-transaction", "pre-rebase",
+                             "commit-msg", "prepare-commit-msg"):
+                    path = os.path.join(hooks, hook)
+                    with open(path, "w") as f:
+                        f.write("#!/bin/sh\nexit 1\n")
+                    os.chmod(path, 0o755)
+                for key, value in (("core.hooksPath", hooks), ("commit.gpgsign", "true"), ("gpg.program", "false"),
+                                   ("rebase.autoSquash", autosquash), ("rebase.instructionFormat", "%s (%an)"),
+                                   # A1
+                                   ("rebase.missingCommitsCheck", "warn"), ("rebase.rebaseMerges", "true")):
+                    repo.git("config", key, value)
+                self.assertTidied(repo.tidy("x", env={"GIT_EDITOR": "false", "GIT_SEQUENCE_EDITOR": "false"}))
+                new = repo.commits("main..feature/x")
+                originals = [c["A"], c["B"], c["C"], c["D"]]
+                self.assertEqual([repo.message(s) for s in new], [repo.message(s) for s in originals])
+                self.assertEqual([repo.author(s) for s in new], [repo.author(s) for s in originals])
+                self.assertEqual(repo.tree("HEAD"), repo.tree(raw))
+                self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
+                self.assertEqual(repo.worktrees(), 1)
 
     def test_interrupt_changes_nothing(self):  # Covers: R16, E18
         for sig in ("INT", "TERM"):
@@ -880,18 +1007,73 @@ class Summary(TidyCase):
                 self.assertIn(repo.short(sha), graph)
             self.assertNotIn("more raw commits", out.stdout)
 
+    def test_push_remote_follows_git_push_order(self):  # Covers: R18, E15, E20
+        cases = [("only branch.<b>.remote", [("branch.feature/x.remote", "upstream")], "upstream"),
+                 ("plus remote.pushDefault", [("branch.feature/x.remote", "upstream"),
+                                              ("remote.pushDefault", "origin")], "origin"),
+                 ("plus branch.<b>.pushRemote", [("branch.feature/x.remote", "upstream"),
+                                                 ("remote.pushDefault", "origin"),
+                                                 ("branch.feature/x.pushRemote", "mine")], "mine"),
+                 ("branch.<b>.remote is .", [("branch.feature/x.remote", ".")], "origin")]
+        for name, config, remote in cases:
+            with self.subTest(name), TidyRepo() as repo:
+                standard(repo)
+                for key, value in config:
+                    repo.git("config", key, value)
+                lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+                self.assertIn(f"  push (yours):  git push --force-with-lease {remote} feature/x", lines)
+                self.assertIn(f"                 git push {remote} {TAG}", lines)
+                self.assertFalse(any(l.startswith("  note:") for l in lines), lines)
+        with self.subTest("the note uses the push remote"), TidyRepo() as repo:
+            standard(repo)
+            repo.git("config", "branch.feature/x.remote", "upstream")
+            repo.git("config", "branch.feature/x.pushRemote", "mine")
+            repo.git("update-ref", "refs/remotes/mine/feature/x", "HEAD")
+            lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+            self.assertIn("  push (yours):  git push --force-with-lease mine feature/x", lines)
+            self.assertIn(f"                 git push mine {TAG}", lines)
+            self.assertIn("  note: mine/feature/x still has the raw history; the first push above replaces it", lines)
+
+    def test_summary_failure_after_the_update_is_a_warning(self):  # Covers: R26, E25
+        with TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            read_end, write_end = os.pipe()
+            os.close(read_end)  # stdout is a pipe nobody reads: every write to it fails
+            try:
+                out = subprocess.run([sys.executable, TIDY, "x"], cwd=repo.dir, stdout=write_end,
+                                     stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                                     env=dict(ENV, TMPDIR=repo.tmpdir), timeout=120)
+            finally:
+                os.close(write_end)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("sdlc-tidy: warning: the tidy is done, but the summary failed:", out.stderr)
+            self.assertNotIn("refused", out.stderr)
+            self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
+            self.assertNotEqual(repo.sha("refs/heads/feature/x"), raw)
+            self.assertEqual(len(repo.commits("main..feature/x")), 4)
+            self.assertEqual(repo.worktrees(), 1)
+
     def test_refusals_go_to_stderr_only(self):  # Covers: R20
         with self.subTest("M5"), TidyRepo(feature=None) as repo:
             a = repo.commit({"x.py": "v1\n"}, "Implement x")
             repo.fixup(a, {"x.py": "v2\n"})
-            self.assertRefused(repo.tidy("x"), "only tidies a feature branch", repo)
+            out = repo.tidy("x")
+            self.assertRefused(out, "only tidies a feature branch", repo)
+            self.assertTrue(out.stderr.splitlines()[0].startswith(PREFIX), out.stderr)  # the very first line
         with self.subTest("M9"), TidyRepo() as repo:
             standard(repo)
             repo.git("tag", TAG, "main")
-            self.assertRefused(repo.tidy("x"), "already exists", repo, tag_made=True)
+            out = repo.tidy("x")
+            self.assertRefused(out, "already exists", repo, tag_made=True)
+            self.assertTrue(out.stderr.splitlines()[0].startswith(PREFIX), out.stderr)
         with self.subTest("M23"), TidyRepo() as repo:
             standard(repo)
-            self.assertRefused(repo.tidy("x", "--test-cmd", "exit 1"), "tests failed", repo)
+            out = repo.tidy("x", "--test-cmd", "exit 1")
+            self.assertRefused(out, "tests failed", repo)
+            lines = out.stderr.splitlines()
+            self.assertEqual(lines[0], PROGRESS + "exit 1")  # the progress line comes first (R20, A1)
+            self.assertTrue(lines[1].startswith(PREFIX) and "tests failed" in lines[1], out.stderr)
 
 
 class Show(TidyCase):
