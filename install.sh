@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Link the sdlc agents and skills into ~/.claude, so `git pull` in this repo updates them.
+# Link the sdlc agents, skills, hooks and bin scripts into ~/.claude, so `git pull` in this repo updates them.
 # An existing file or folder in the way is moved to ~/.claude/backups/sdlc-agents-<timestamp>/ first;
 # nothing is deleted, and nothing is left where Claude Code would load it twice.
 # Usage: ./install.sh [--dry-run]
@@ -34,6 +34,8 @@ for f in "$REPO"/agents/*.md; do link "$f" "$CLAUDE_DIR/agents/$(basename "$f")"
 for d in "$REPO"/skills/*/; do d="${d%/}"; link "$d" "$CLAUDE_DIR/skills/$(basename "$d")"; done
 run mkdir -p "$CLAUDE_DIR/hooks"
 link "$REPO/hooks" "$CLAUDE_DIR/hooks/sdlc-agents"
+run mkdir -p "$CLAUDE_DIR/bin"
+for f in "$REPO"/bin/*; do link "$f" "$CLAUDE_DIR/bin/$(basename "$f")"; done
 
 IMPORT="@$REPO/PIPELINE.md"
 if grep -qsF "$IMPORT" "$CLAUDE_DIR/CLAUDE.md"; then

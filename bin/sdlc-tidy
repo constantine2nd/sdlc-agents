@@ -1,0 +1,719 @@
+#!/usr/bin/env python3
+"""Fold the fixup! commits on a feature branch into the commits they fix, and keep the raw history as a tag.
+
+Usage: sdlc-tidy <slug> [--base REF] [--test-cmd CMD | --no-tests] [--timeout SECONDS] [--allow-mixed] [--show]
+  slug             names the raw tag: sdlc/<slug>/raw
+  --base REF       the branch is tidied from its merge base with REF (default: main, else master)
+  --test-cmd CMD   the test command (default: the first line of .sdlc/test-cmd)
+  --no-tests       do not run tests
+  --timeout N      seconds the tests may take (default 1800)
+  --allow-mixed    allow a fixup that touches more than one role (spec, tests, code/docs)
+  --show           show what a tidy would do (or did), change nothing
+
+The rewrite happens in a temporary worktree. The branch moves, and the tag is made, in one atomic step, only after the
+files are identical and the tests pass. On any refusal nothing is changed. It never pushes.
+"""
+import argparse
+import importlib.util
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+OVERRIDES = [
+    "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "core.editor=:",
+    "-c", "sequence.editor=:", "-c", "rebase.autoSquash=false", "-c", "rebase.autoStash=false",
+    "-c", "rebase.updateRefs=false", "-c", "rebase.forkPoint=false", "-c", "rebase.rebaseMerges=false",
+    "-c", "rebase.missingCommitsCheck=error", "-c", "rebase.abbreviateCommands=false",
+    "-c", "advice.detachedHead=false",
+]
+READ = ["--no-pager", "-c", "log.showSignature=false", "-c", "color.ui=never"]
+ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+                      "GIT_IMPLICIT_WORK_TREE")
+OPERATIONS = [("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
+              ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect")]
+FIXUP = "fixup! "
+SPEC_PATH = r"(^|/)docs/specs/"
+ROLES = ("spec", "tests", "code/docs")
+DEFAULT_TIMEOUT = 1800
+
+committed = False  # set once the refs have moved: from then on, signals are ignored
+
+
+class Refused(Exception):
+    def __init__(self, message, details=()):
+        super().__init__(message)
+        self.message = message
+        self.details = list(details)
+
+
+class Commit:
+    def __init__(self, sha, parents, subject):
+        self.sha, self.parents, self.subject = sha, parents, subject
+
+    @property
+    def is_fixup(self):
+        return self.subject.startswith(FIXUP)
+
+
+def strip_fixups(subject):
+    while subject.startswith(FIXUP):
+        subject = subject[len(FIXUP):]
+    return subject
+
+
+def positive_int(text):
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid positive integer: {text!r}")
+    if n <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer: {text!r}")
+    return n
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(prog="sdlc-tidy", allow_abbrev=False,
+                                description="Fold the fixup! commits into their commits; keep sdlc/<slug>/raw.")
+    p.add_argument("slug", help="names the raw tag sdlc/<slug>/raw")
+    p.add_argument("--base", metavar="REF", help="tidy from the merge base with REF (default: main, else master)")
+    tests = p.add_mutually_exclusive_group()
+    tests.add_argument("--test-cmd", metavar="CMD", help="the test command (default: .sdlc/test-cmd)")
+    tests.add_argument("--no-tests", action="store_true", help="do not run tests")
+    p.add_argument("--timeout", metavar="SECONDS", type=positive_int, default=DEFAULT_TIMEOUT,
+                   help=f"seconds the tests may take (default {DEFAULT_TIMEOUT})")
+    p.add_argument("--allow-mixed", action="store_true", help="allow a fixup that touches more than one role")
+    p.add_argument("--show", action="store_true", help="show what a tidy would do (or did); change nothing")
+    return p.parse_args(argv)
+
+
+def git(cwd, *args, write=False, check=True, env=None, input=None):
+    cmd = ["git", "-C", cwd] + (OVERRIDES if write else READ) + list(args)
+    env = env or ENV
+    if write:
+        env = dict(env, GIT_LFS_SKIP_SMUDGE="1")
+    out = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, input=input)
+    if check and out.returncode != 0:
+        raise Refused(f"git {args[0]} failed: {failure_detail(out)}")
+    return out
+
+
+def failure_detail(out):
+    """R27: the first fatal:/error: line, else the first non-empty stderr line, else the exit code."""
+    lines = [line.strip() for line in out.stderr.splitlines() if line.strip()]
+    for line in lines:
+        if line.startswith(("fatal:", "error:")):
+            return line
+    return lines[0] if lines else f"exit {out.returncode}"
+
+
+class Repo:
+    def __init__(self, top):
+        self.top = top
+        self._short = {}
+
+    def git(self, *args, **kw):
+        return git(self.top, *args, **kw)
+
+    def out(self, *args):
+        return self.git(*args).stdout.strip()
+
+    def ok(self, *args):
+        return self.git(*args, check=False).returncode == 0
+
+    def short(self, sha):
+        if sha not in self._short:
+            self._short[sha] = self.out("rev-parse", "--short", sha)
+        return self._short[sha]
+
+    def commits(self, base, tip):
+        out = self.git("log", "--reverse", "--topo-order", "--format=%H%x1f%P%x1f%s", f"{base}..{tip}", "--").stdout
+        result = []
+        for line in out.splitlines():
+            sha, parents, subject = line.split("\x1f", 2)
+            result.append(Commit(sha, parents.split(), subject))
+        return result
+
+    def message(self, sha):
+        return self.git("log", "-1", "--format=%B", sha, "--").stdout
+
+    def author(self, sha):
+        return self.out("log", "-1", "--format=%an <%ae> %ad", sha, "--")
+
+    def tag_exists(self, tag):
+        return self.ok("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
+
+
+# --- pre-checks (R2, R3) ---------------------------------------------------------------------------------------------
+
+def check_location_variables():
+    """R3 (A3): refuse if any repository-location variable is present, even empty (M28)."""
+    present = [name for name in LOCATION_VARIABLES if name in os.environ]
+    if present:
+        raise Refused(f"the environment sets {', '.join(present)}; unset it: sdlc-tidy finds the repository from the "
+                      "current folder")
+
+
+def check_slug(slug):
+    env = {k: v for k, v in os.environ.items() if k not in LOCATION_VARIABLES}  # no git call inherits them
+    valid = "/" not in slug and not slug.startswith("-") and subprocess.run(
+        ["git", "check-ref-format", f"refs/tags/sdlc/{slug}/raw"], capture_output=True, env=env).returncode == 0
+    if not valid:
+        raise Refused(f'"{slug}" is not a valid slug (one path component, not starting with -, and '
+                      f"refs/tags/sdlc/{slug}/raw must be a valid ref)")
+
+
+class Context:
+    pass
+
+
+def prechecks(args):
+    check_location_variables()
+    inside = git(os.getcwd(), "rev-parse", "--is-inside-work-tree", check=False)
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        raise Refused("not inside a git work tree")
+    repo = Repo(git(os.getcwd(), "rev-parse", "--show-toplevel").stdout.strip())
+    for name, op in OPERATIONS:
+        if os.path.exists(os.path.join(repo.top, repo.out("rev-parse", "--git-path", name))):
+            raise Refused(f"a {op} is in progress; finish or abort it first")
+    ref = repo.git("symbolic-ref", "-q", "HEAD", check=False)
+    if ref.returncode != 0 or not ref.stdout.strip().startswith("refs/heads/"):
+        raise Refused("HEAD is detached; check out the feature branch first")
+    branch = ref.stdout.strip()[len("refs/heads/"):]
+    if branch in ("main", "master"):
+        raise Refused(f"on {branch}; sdlc-tidy only tidies a feature branch")
+    if args.base is not None:
+        base_ref = args.base
+        if not repo.ok("rev-parse", "--verify", "-q", f"{base_ref}^{{commit}}"):
+            raise Refused(f"--base {base_ref} is not a commit")
+    else:
+        base_ref = next((b for b in ("refs/heads/main", "refs/heads/master")
+                         if repo.ok("rev-parse", "--verify", "-q", b)), None)
+        if base_ref is None:
+            raise Refused("no base: neither main nor master exists; pass --base <ref>")
+    mb = repo.git("merge-base", "HEAD", base_ref, check=False)
+    if mb.returncode != 0 or not mb.stdout.strip():
+        raise Refused(f"{base_ref} and {branch} have no common history")
+    ctx = Context()
+    ctx.repo, ctx.branch, ctx.base_ref, ctx.base = repo, branch, base_ref, mb.stdout.strip()
+    ctx.slug, ctx.tag = args.slug, f"sdlc/{args.slug}/raw"
+    # R18 (A3): the printed sdlc-tidy commands repeat the flags the user gave
+    ctx.flags = ((f" --base {shlex.quote(args.base)}" if args.base is not None else "")
+                 + (" --allow-mixed" if args.allow_mixed else ""))
+    return ctx
+
+
+def tag_clash(ctx):
+    """R5 (A3): the first ref that keeps refs/tags/<tag> from being created, as (ref, sha), or None."""
+    repo = ctx.repo
+    for ref in ("refs/tags/sdlc", f"refs/tags/sdlc/{ctx.slug}"):
+        if repo.ok("show-ref", "--verify", "--quiet", ref):
+            return ref, repo.out("rev-parse", ref)
+    below = repo.out("for-each-ref", "--count=1", "--format=%(refname) %(objectname)", f"refs/tags/{ctx.tag}/")
+    if below:
+        ref, sha = below.split(" ", 1)
+        return ref, sha
+    return None
+
+
+def is_squash_or_amend(subject):
+    p = strip_fixups(subject)
+    return p.startswith("squash! ") or p.startswith("amend! ")
+
+
+def nothing_to_tidy(ctx, commits):
+    print(f"sdlc-tidy: nothing to tidy on {ctx.branch} (no fixup! commits after {ctx.repo.short(ctx.base)})")
+    k = sum(1 for c in commits if is_squash_or_amend(c.subject))
+    if k:
+        print(f"  note: {k} squash!/amend! commits are not folded; sdlc-tidy folds only fixup! commits")
+    return 0
+
+
+def check_clean(repo):
+    lines = repo.git("status", "--porcelain", "--untracked-files=normal").stdout.splitlines()
+    if lines:
+        raise Refused("the working tree is not clean; commit or stash first", lines[:10])
+
+
+NO_TEST_COMMAND = 'no test command: add .sdlc/test-cmd, or pass --test-cmd "<command>" or --no-tests'
+
+
+def test_command(args, repo):
+    if args.test_cmd is not None:
+        if not args.test_cmd.strip():
+            raise Refused(NO_TEST_COMMAND)  # R7 (A2): `sh -c ""` would pass, so an empty command is no command
+        return args.test_cmd
+    if args.no_tests:
+        return None
+    path = os.path.join(repo.top, ".sdlc", "test-cmd")
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    return line
+    raise Refused(NO_TEST_COMMAND)
+
+
+# --- the plan (R8, R9, R10) ------------------------------------------------------------------------------------------
+
+def load_test_patterns(top):
+    guard = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks", "guard.py")
+    spec = importlib.util.spec_from_file_location("sdlc_guard", guard)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(module)
+    return module.test_patterns(top)
+
+
+def make_plan(repo, commits, base, label, allow_mixed, check_roles=True):
+    """Return [(commit, [fixups])] for the non-fixup commits in order, or refuse."""
+    rng = f"{repo.short(base)}..{label}"
+    for c in commits:
+        if len(c.parents) > 1:
+            raise Refused(f"merge commit {repo.short(c.sha)} in {rng}; sdlc-tidy needs a linear branch")
+    for c in commits:
+        if is_squash_or_amend(c.subject):
+            raise Refused(f'{repo.short(c.sha)} "{c.subject}" is a squash!/amend! commit; '
+                          "sdlc-tidy folds only fixup! commits")
+    index = {c.sha: i for i, c in enumerate(commits)}
+    target = {}
+    for i, c in enumerate(commits):
+        if c.is_fixup:
+            target[c.sha] = resolve_target(repo, commits, i, index, target, rng)
+    if check_roles:
+        patterns = None
+        for c in commits:
+            if not c.is_fixup:
+                continue
+            if patterns is None:
+                patterns = load_test_patterns(repo.top)
+            check_one_role(repo, c, patterns, allow_mixed)
+    plan = [(c, []) for c in commits if not c.is_fixup]
+    position = {c.sha: n for n, (c, _) in enumerate(plan)}
+    for c in commits:
+        if c.is_fixup:
+            plan[position[target[c.sha]]][1].append(c)
+    return plan
+
+
+def resolve_target(repo, commits, i, index, target, rng):
+    c = commits[i]
+    p = strip_fixups(c.subject)
+    head = f'fixup {repo.short(c.sha)} "{c.subject}"'
+    earlier = [e for e in commits[:i] if not e.is_fixup]
+
+    exact = [e for e in earlier if e.subject == p]
+    if len(exact) > 1:
+        names = ", ".join(repo.short(m.sha) for m in exact)
+        raise Refused(f'{head}: "{p}" matches more than one commit ({names})')
+    if exact:
+        return exact[0].sha
+    if p and " " not in p and not p.startswith("-"):
+        named = repo.git("rev-parse", "--verify", "-q", f"{p}^{{commit}}", check=False)
+        if named.returncode == 0 and named.stdout.strip():
+            sha = named.stdout.strip()
+            if sha not in index:
+                raise Refused(f"{head}: its target {p} is not in {rng}")
+            if index[sha] >= i:
+                raise Refused(f"{head}: its target {p} comes after it")
+            return target[sha] if commits[index[sha]].is_fixup else sha
+    # (c) every earlier commit whose subject starts with p, fixups included (as git 2.34 does), mapped to its root
+    roots = []
+    for e in commits[:i]:
+        if e.subject.startswith(p):
+            root = target[e.sha] if e.is_fixup else e.sha
+            if root not in roots:
+                roots.append(root)
+    if len(roots) > 1:
+        names = ", ".join(repo.short(r) for r in roots)
+        raise Refused(f'{head}: "{p}" matches more than one commit ({names})')
+    if roots:
+        return roots[0]
+    raise Refused(f'{head}: no earlier commit in {rng} matches "{p}"')
+
+
+def check_one_role(repo, c, patterns, allow_mixed):
+    spec = re.compile(SPEC_PATH)
+    out = repo.git("diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", c.sha).stdout
+    roles = {r: [] for r in ROLES}
+    for path in filter(None, out.split("\0")):
+        if spec.search(path):
+            roles["spec"].append(path)
+        elif any(pat.search(path) for pat in patterns):
+            roles["tests"].append(path)
+        else:
+            roles["code/docs"].append(path)
+    touched = [r for r in ROLES if roles[r]]
+    if len(touched) > 1 and not allow_mixed:
+        raise Refused(f"fixup {repo.short(c.sha)} touches more than one role; split it or pass --allow-mixed",
+                      [f"{r}: {', '.join(roles[r])}" for r in touched])
+
+
+# --- the rewrite (R11, R12, R13) -------------------------------------------------------------------------------------
+
+def rebase_in_progress(wt):
+    for name in ("rebase-merge", "rebase-apply"):
+        path = git(wt, "rev-parse", "--git-path", name, check=False).stdout.strip()
+        if path and os.path.exists(os.path.join(wt, path)):
+            return True
+    return False
+
+
+def rebase_env(todo=None):
+    return dict(ENV, GIT_EDITOR=":", GIT_SEQUENCE_EDITOR=f"cp {shlex.quote(todo)}" if todo else ":")
+
+
+def write_todo(todo, plan):
+    """R11: the plan as git's todo list: pick each commit, followed directly by fixup for each of its fixups."""
+    with open(todo, "w", encoding="utf-8", newline="\n") as f:
+        for orig, fixups in plan:
+            f.write(f"pick {orig.sha}\n")
+            for c in fixups:
+                f.write(f"fixup {c.sha}\n")
+
+
+def rebase(repo, wt, base, todo):
+    out = git(wt, "rebase", "-i", "--no-autosquash", "--no-rebase-merges", "--empty=drop", "--no-fork-point", base,
+              write=True, check=False, env=rebase_env(todo))
+    if out.returncode == 0 and not rebase_in_progress(wt):
+        return git(wt, "rev-parse", "HEAD").stdout.strip()
+    stopped = git(wt, "rev-parse", "-q", "--verify", "REBASE_HEAD", check=False).stdout.strip()
+    subject = git(wt, "log", "-1", "--format=%s", stopped, "--").stdout.strip() if stopped else ""
+    if rebase_in_progress(wt):
+        git(wt, "rebase", "--abort", write=True, check=False, env=rebase_env())
+    if stopped:
+        raise Refused(f'the rebase stopped at {repo.short(stopped)} "{subject}"; fold it by hand')
+    tail = (out.stdout + out.stderr).strip().splitlines()[-10:]
+    raise Refused("the rebase failed", tail)
+
+
+def check_result(repo, base, new, plan, raw):
+    result = [c.sha for c in repo.commits(base, new)]
+    if len(result) != len(plan):
+        raise Refused(f"the rebase result differs from the plan: {len(plan)} commits expected, {len(result)} found")
+    for n, (sha, (orig, _)) in enumerate(zip(result, plan), 1):
+        if repo.message(sha) != repo.message(orig.sha):
+            raise Refused(f"the rebase result differs from the plan: commit {n} ({repo.short(sha)}) has a different "
+                          f"message than {repo.short(orig.sha)}")
+    for n, (sha, (orig, _)) in enumerate(zip(result, plan), 1):
+        if repo.author(sha) != repo.author(orig.sha):
+            raise Refused(f"the rebase result differs from the plan: commit {n} ({repo.short(sha)}) has a different "
+                          f"author than {repo.short(orig.sha)}")
+    if repo.out("rev-parse", f"{new}^{{tree}}") != repo.out("rev-parse", f"{raw}^{{tree}}"):
+        paths = repo.git("diff", "--name-only", raw, new, "--").stdout.splitlines()
+        raise Refused("the tidied files differ from the raw history", paths)
+
+
+def same_path(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def worktree_listed(repo, wt):
+    out = repo.git("worktree", "list", "--porcelain", check=False).stdout
+    return any(line.startswith("worktree ") and same_path(line[len("worktree "):], wt) for line in out.splitlines())
+
+
+def remove_admin_folder(repo, wt):
+    """R16 step 5: delete <git-common-dir>/worktrees/<name> whose gitdir file reads <wt>/.git."""
+    common = repo.out("rev-parse", "--git-common-dir")
+    admin = os.path.join(repo.top, common, "worktrees")
+    for name in os.listdir(admin):
+        try:
+            with open(os.path.join(admin, name, "gitdir"), encoding="utf-8") as f:
+                gitdir = f.read().strip()
+        except OSError:
+            continue
+        if same_path(gitdir, os.path.join(wt, ".git")):
+            shutil.rmtree(os.path.join(admin, name), ignore_errors=True)
+
+
+def cleanup(repo, tmp, wt):
+    """R16: six steps, each ignoring its own failure, with SIGINT and SIGTERM ignored meanwhile."""
+    handlers = {s: signal.signal(s, signal.SIG_IGN) for s in (signal.SIGINT, signal.SIGTERM)}
+
+    def step(action):
+        try:
+            action()
+        except Exception:
+            pass
+
+    def abort():
+        if os.path.isdir(wt) and rebase_in_progress(wt):
+            git(wt, "rebase", "--abort", write=True, check=False, env=rebase_env())
+
+    def fallback():
+        if worktree_listed(repo, wt):
+            remove_admin_folder(repo, wt)
+            repo.git("worktree", "prune", write=True, check=False)
+
+    try:
+        step(abort)
+        step(lambda: repo.git("worktree", "unlock", wt, write=True, check=False))
+        step(lambda: repo.git("worktree", "remove", "--force", "--force", wt, write=True, check=False))
+        step(lambda: repo.git("worktree", "prune", write=True, check=False))
+        step(fallback)
+        step(lambda: shutil.rmtree(tmp, ignore_errors=True))
+    finally:
+        if not committed:
+            for s, h in handlers.items():
+                signal.signal(s, h)
+
+
+# --- the tests (R14) -------------------------------------------------------------------------------------------------
+
+def kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
+
+def run_tests(repo, cmd, timeout):
+    print(f"sdlc-tidy: running tests: {cmd}", file=sys.stderr, flush=True)
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=repo.top, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_group(proc)
+            raise Refused(f"tests did not finish within {timeout}s: {cmd}")
+        except BaseException:
+            kill_group(proc)
+            raise
+        if code in (126, 127):
+            raise Refused(f"test command not runnable (exit {code}): {cmd}")
+        if code != 0:
+            log.seek(0)
+            tail = log.read().decode("utf-8", errors="replace").splitlines()[-30:]
+            raise Refused(f"tests failed (exit {code}): {cmd}; the files are identical to the branch as it is, so they "
+                          "fail there too", tail)
+    changed = repo.git("status", "--porcelain", "--untracked-files=no").stdout.splitlines()
+    if changed:
+        raise Refused("the test command changed tracked files; the branch and tags are unchanged",
+                      [line[3:] for line in changed])
+
+
+# --- output (R18, R19) -----------------------------------------------------------------------------------------------
+
+MARK = "\x01"
+
+
+def graph(repo, tips, base, raw_only=None):
+    out = repo.git("log", "--graph", "--topo-order", "--boundary", "--color=never", "--decorate=short",
+                   f"--format={MARK}%H{MARK}%h%d %s", *tips, f"^{base}", "--").stdout
+    lines = []  # (graph prefix, sha or None, text)
+    for line in out.splitlines():
+        if MARK in line:
+            prefix, sha, rest = line.split(MARK, 2)
+            lines.append((prefix, sha, prefix + rest))
+        else:
+            lines.append((line, None, line.rstrip()))
+    if raw_only is not None and len(raw_only) > 5:
+        at = [n for n, (_, sha, _) in enumerate(lines) if sha in raw_only]
+        if len(at) >= 2:
+            first, last = at[0], at[-1]
+            hidden = [l for l in lines[first + 1:last] if l[1]]
+            if hidden:
+                marker = hidden[0][0].replace("*", ":") + f"… {len(hidden)} more raw commits"
+                lines = lines[:first + 1] + [(None, None, marker)] + lines[last:]
+    return ["  " + text for _, _, text in lines]
+
+
+def fold(repo, orig, fixups):
+    return " + ".join(repo.short(c.sha) for c in [orig] + fixups)
+
+
+def push_remote(repo, branch):
+    """Git's push order: branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote; empty and '.' skipped."""
+    for key in (f"branch.{branch}.pushRemote", "remote.pushDefault", f"branch.{branch}.remote"):
+        value = repo.git("config", "--get", key, check=False).stdout.strip()
+        if value and value != ".":
+            return value
+    return "origin"
+
+
+def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note):
+    repo, branch, tag, slug = ctx.repo, ctx.branch, ctx.tag, ctx.slug
+    raw_only = set(repo.out("rev-list", f"refs/tags/{tag}", f"^refs/heads/{branch}", "--").split())
+    b = repo.short(base)
+    n = repo.out("rev-list", "--count", f"{base}..refs/tags/{tag}", "--")
+    m = repo.out("rev-list", "--count", f"{base}..refs/heads/{branch}", "--")
+    remote = push_remote(repo, branch)
+    lines = [header, ""]
+    lines += graph(repo, [f"refs/heads/{branch}", f"refs/tags/{tag}"], base, raw_only)
+    lines += ["", f"  {n} commits → {m}", f"  {files_line}", f"  {tests_line}", "",
+              "  fold map (tidy ← original + fixups):"]
+    for (orig, fixups), tidy in zip(plan, tidy_shas):
+        lines.append(f"    {tidy} ← {fold(repo, orig, fixups)}  {orig.subject}")
+    lines += ["",
+              f"  see it again:  git log --graph --oneline --boundary {b}..refs/heads/{branch} {b}..refs/tags/{tag} --",
+              f"                 ~/.claude/bin/sdlc-tidy {slug} --show{ctx.flags}",
+              f"  undo:          git reset --hard refs/tags/{tag}",
+              f"  push (yours):  git push --force-with-lease {remote} refs/heads/{branch}",
+              f"                 git push {remote} refs/tags/{tag}"]
+    if note and repo.ok("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}"):
+        lines.append(f"  note: {remote}/{branch} still has the raw history; the first push above replaces it")
+    print("\n".join(lines))
+
+
+def preview(ctx, commits, plan):
+    repo = ctx.repo
+    n = len(commits)
+    m = n - sum(1 for c in commits if c.is_fixup)
+    lines = [f"sdlc-tidy: preview for {ctx.branch}; nothing changed", ""]
+    lines += graph(repo, ["HEAD"], ctx.base)
+    lines += ["", f"  {n} commits → {m}", "  tests: not run (--show)", "",
+              "  fold map (original + fixups, to be folded):"]
+    for orig, fixups in plan:
+        lines.append(f"    {fold(repo, orig, fixups)}  {orig.subject}")
+    lines += ["", f"  run it:        ~/.claude/bin/sdlc-tidy {ctx.slug}{ctx.flags}"]
+    exists = repo.tag_exists(ctx.tag)
+    clash = None if exists else tag_clash(ctx)
+    if exists:
+        lines.append(f"  note: tag {ctx.tag} already exists; sdlc-tidy {ctx.slug} would refuse")
+    elif clash:
+        lines.append(f"  note: tag {ctx.tag} cannot be created ({clash[0]} exists); sdlc-tidy {ctx.slug} would refuse")
+    print("\n".join(lines))
+
+
+# --- the two modes ---------------------------------------------------------------------------------------------------
+
+def show(args, ctx):
+    repo = ctx.repo
+    commits = repo.commits(ctx.base, "HEAD")
+    if any(c.is_fixup for c in commits):
+        plan = make_plan(repo, commits, ctx.base, ctx.branch, args.allow_mixed)
+        preview(ctx, commits, plan)
+        return 0
+    if not repo.tag_exists(ctx.tag):
+        return nothing_to_tidy(ctx, commits)
+    tag_ref = f"refs/tags/{ctx.tag}"
+    mb = repo.git("merge-base", ctx.base_ref, tag_ref, check=False)
+    if mb.returncode != 0 or not mb.stdout.strip():
+        raise Refused(f"{ctx.base_ref} and {ctx.tag} have no common history")
+    base = mb.stdout.strip()
+    plan = make_plan(repo, repo.commits(base, tag_ref), base, ctx.tag, args.allow_mixed, check_roles=False)
+    current = repo.commits(base, f"refs/heads/{ctx.branch}")
+    tidy_shas = []
+    for i, (orig, _) in enumerate(plan):
+        if i < len(current) and repo.message(current[i].sha) == repo.message(orig.sha):
+            tidy_shas.append(repo.short(current[i].sha))
+        else:
+            tidy_shas.append("?" * len(repo.short(orig.sha)))
+    same = repo.out("rev-parse", "HEAD^{tree}") == repo.out("rev-parse", f"{tag_ref}^{{tree}}")
+    files_line = (f"final files identical to {ctx.tag} ✓" if same
+                  else f"final files differ from {ctx.tag} ✗ (the branch changed after the tidy)")
+    after_view(ctx, base, plan, tidy_shas, f"sdlc-tidy: {ctx.branch} next to {ctx.tag}; nothing changed",
+               files_line, "tests: not run (--show)", note=False)
+    return 0
+
+
+def tidy(args, ctx):
+    global committed
+    repo = ctx.repo
+    raw = repo.out("rev-parse", "HEAD")
+    commits = repo.commits(ctx.base, raw)
+    if not any(c.is_fixup for c in commits):
+        return nothing_to_tidy(ctx, commits)
+    if repo.tag_exists(ctx.tag):
+        at = repo.short(repo.out("rev-parse", f"refs/tags/{ctx.tag}"))
+        raise Refused(f"tag {ctx.tag} already exists (at {at}); choose another slug or remove the tag yourself")
+    clash = tag_clash(ctx)
+    if clash:
+        raise Refused(f"tag {ctx.tag} cannot be created: {clash[0]} exists (at {repo.short(clash[1])}); "
+                      "choose another slug or remove that ref yourself")
+    check_clean(repo)
+    cmd = test_command(args, repo)
+    plan = make_plan(repo, commits, ctx.base, ctx.branch, args.allow_mixed)
+
+    tmp = tempfile.mkdtemp(prefix="sdlc-tidy-")
+    wt = os.path.join(tmp, "worktree")
+    todo = os.path.join(tmp, "todo")
+    try:
+        write_todo(todo, plan)
+        repo.git("worktree", "add", "--quiet", "--detach", wt, raw, write=True)
+        new = rebase(repo, wt, ctx.base, todo)
+        check_result(repo, ctx.base, new, plan, raw)
+        if cmd is not None:
+            run_tests(repo, cmd, args.timeout)
+        for s in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(s, signal.SIG_IGN)
+        update = f"create refs/tags/{ctx.tag} {raw}\nupdate refs/heads/{ctx.branch} {new} {raw}\n"
+        out = repo.git("update-ref", "--stdin", "-m", f"sdlc-tidy {ctx.slug}", write=True, check=False, input=update)
+        if out.returncode != 0:
+            install_signal_handlers()
+            raise Refused(f"update failed: {(out.stderr.strip().splitlines() or [''])[0]}")
+        committed = True
+    finally:
+        cleanup(repo, tmp, wt)
+
+    # R26: the refs have moved, so from here on nothing is a refusal
+    header = f"sdlc-tidy: tidied {ctx.branch}; raw history kept as {ctx.tag}"
+    try:
+        tidy_shas = [repo.short(c.sha) for c in repo.commits(ctx.base, f"refs/heads/{ctx.branch}")]
+        tests_line = f"tests: passed ({cmd})" if cmd is not None else "tests: skipped (--no-tests)"
+        after_view(ctx, ctx.base, plan, tidy_shas, header, f"final files identical to {ctx.tag} ✓", tests_line,
+                   note=True)
+        sys.stdout.flush()
+    except Exception as e:
+        summary_failed(e, header, f"  undo:          git reset --hard refs/tags/{ctx.tag}")
+    return 0
+
+
+def summary_failed(error, header, undo):
+    reason = error.message if isinstance(error, Refused) else (str(error) or type(error).__name__)
+    broken = isinstance(error, BrokenPipeError)
+    try:
+        print(f"sdlc-tidy: warning: the tidy is done, but the summary failed: {reason}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+    try:
+        print(header)
+        print(undo)
+        sys.stdout.flush()
+    except Exception as e:
+        broken = broken or isinstance(e, BrokenPipeError)
+    if broken:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+
+
+def interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+def install_signal_handlers():
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, interrupt)
+
+
+def main(argv):
+    sys.stdout.reconfigure(encoding="utf-8")
+    args = parse_args(argv)
+    install_signal_handlers()
+    try:
+        check_slug(args.slug)
+        ctx = prechecks(args)
+        return show(args, ctx) if args.show else tidy(args, ctx)
+    except Refused as r:
+        print(f"sdlc-tidy: refused: {r.message}", file=sys.stderr)
+        for line in r.details:
+            print(f"  {line}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("sdlc-tidy: interrupted; nothing was changed", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

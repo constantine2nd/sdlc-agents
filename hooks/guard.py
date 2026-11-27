@@ -7,12 +7,16 @@ Rules:
   1. No sdlc agent may push, open or merge a pull request.
   2. No sdlc agent may commit on main or master.
   3. sdlc-implementer may not edit test files or the spec (it reports test disputes instead).
+  4. No sdlc agent may rebase, pull, or run sdlc-tidy, except a plain `sdlc-tidy <slug> --show`. A strict word
+     rule: a command that mentions rebase, sdlc-tidy or git pull is denied unless it is a plain read-only
+     command or a plain --show run.
 
 Test paths: the defaults below, or one regular expression per line in <project>/.sdlc/test-paths (# for comments).
 """
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -57,6 +61,72 @@ def current_branch(cwd):
         return ""
 
 
+RULE4_WORDS = ("rebase", "sdlc-tidy", "git-pull")
+GIT_PULL = re.compile(r"\bgit\b.*\bpull\b", re.S)
+QUOTES = {ord(c): None for c in "'\"\\"}
+READ_ONLY = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "diff", "cmp", "readlink",
+             "realpath", "basename", "dirname", "echo", "printf", "test", "cd", "pwd"}
+GIT_READ_ONLY = {"log", "show", "diff", "status", "blame"}
+SEPARATOR = re.compile(r"\|\||&&|[|;]")
+NOT_READ_ONLY_CHARS = set("$`<>()\n")
+SHOW_CHARS = re.compile(r"[A-Za-z0-9._/~^@ -]+")
+SCRIPT = re.compile(r"(?:~/|/|\.{1,2}/)?(?:[A-Za-z0-9._-]+/)*sdlc-tidy")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^@-]*")
+
+
+def rule4_violation(command):
+    """Rule 4: True if the command could rebase, pull, or run sdlc-tidy other than a plain --show run."""
+    text = command.translate(QUOTES)
+    if not (any(word in text for word in RULE4_WORDS) or GIT_PULL.search(text)):
+        return False
+    return not (read_only_use(command) or show_run(command))
+
+
+def read_only_use(command):
+    """Exception (a): only read-only commands, joined by | ; && ||, and no $ ` < > ( ) or newline."""
+    if any(c in NOT_READ_ONLY_CHARS for c in command):
+        return False
+    for segment in SEPARATOR.split(command):
+        if "&" in segment:
+            return False
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return False
+        if not words:
+            return False
+        if words[0] == "git":
+            if len(words) < 2 or words[1] not in GIT_READ_ONLY:
+                return False
+        elif words[0] not in READ_ONLY:
+            return False
+    return True
+
+
+def show_run(command):
+    """Exception (b): exactly one plain `sdlc-tidy <slug> --show` run, optional --base <ref> and --allow-mixed."""
+    command = command.strip()
+    if not SHOW_CHARS.fullmatch(command):
+        return False
+    words = command.split()
+    if not SCRIPT.fullmatch(words[0]):
+        return False
+    slug, seen, rest, i = None, [], words[1:], 0
+    while i < len(rest):
+        word = rest[i]
+        if word in ("--show", "--allow-mixed") and word not in seen:
+            seen.append(word)
+        elif word == "--base" and word not in seen and i + 1 < len(rest) and NAME.fullmatch(rest[i + 1]):
+            seen.append(word)
+            i += 1
+        elif slug is None and NAME.fullmatch(word):
+            slug = word
+        else:
+            return False
+        i += 1
+    return slug is not None and "--show" in seen
+
+
 def relative(path, project):
     path = os.path.normpath(path)
     project = os.path.normpath(project)
@@ -90,6 +160,10 @@ def main():
             deny(f"{agent} may not push or open/merge a pull request. Stop and report: the person does that at the final gate.")
         if COMMIT.search(command) and current_branch(cwd) in ("main", "master"):
             deny(f"{agent} may not commit on {current_branch(cwd)}. Stop and report: work happens on a feature branch.")
+        if rule4_violation(command):
+            deny(f"{agent} may not rebase, pull, or run sdlc-tidy other than a plain `sdlc-tidy <slug> --show`. A command "
+                 "that mentions rebase, sdlc-tidy or git pull passes only as a plain read-only command (cat, grep, "
+                 "git log/show/diff/status/blame, ...). Stop and report: the orchestrator does this at the final gate.")
         return
 
     if tool in EDIT_TOOLS and agent == "sdlc-implementer":
