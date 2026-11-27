@@ -130,7 +130,7 @@ class Repo:
         return self._short[sha]
 
     def commits(self, base, tip):
-        out = self.git("log", "--reverse", "--topo-order", "--format=%H%x1f%P%x1f%s", f"{base}..{tip}").stdout
+        out = self.git("log", "--reverse", "--topo-order", "--format=%H%x1f%P%x1f%s", f"{base}..{tip}", "--").stdout
         result = []
         for line in out.splitlines():
             sha, parents, subject = line.split("\x1f", 2)
@@ -138,10 +138,10 @@ class Repo:
         return result
 
     def message(self, sha):
-        return self.git("log", "-1", "--format=%B", sha).stdout
+        return self.git("log", "-1", "--format=%B", sha, "--").stdout
 
     def author(self, sha):
-        return self.out("log", "-1", "--format=%an <%ae> %ad", sha)
+        return self.out("log", "-1", "--format=%an <%ae> %ad", sha, "--")
 
     def tag_exists(self, tag):
         return self.ok("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
@@ -212,8 +212,13 @@ def check_clean(repo):
         raise Refused("the working tree is not clean; commit or stash first", lines[:10])
 
 
+NO_TEST_COMMAND = 'no test command: add .sdlc/test-cmd, or pass --test-cmd "<command>" or --no-tests'
+
+
 def test_command(args, repo):
     if args.test_cmd is not None:
+        if not args.test_cmd.strip():
+            raise Refused(NO_TEST_COMMAND)  # R7 (A2): `sh -c ""` would pass, so an empty command is no command
         return args.test_cmd
     if args.no_tests:
         return None
@@ -224,7 +229,7 @@ def test_command(args, repo):
                 line = line.strip()
                 if line and not line.startswith("#"):
                     return line
-    raise Refused('no test command: add .sdlc/test-cmd, or pass --test-cmd "<command>" or --no-tests')
+    raise Refused(NO_TEST_COMMAND)
 
 
 # --- the plan (R8, R9, R10) ------------------------------------------------------------------------------------------
@@ -351,7 +356,7 @@ def rebase(repo, wt, base, todo):
     if out.returncode == 0 and not rebase_in_progress(wt):
         return git(wt, "rev-parse", "HEAD").stdout.strip()
     stopped = git(wt, "rev-parse", "-q", "--verify", "REBASE_HEAD", check=False).stdout.strip()
-    subject = git(wt, "log", "-1", "--format=%s", stopped).stdout.strip() if stopped else ""
+    subject = git(wt, "log", "-1", "--format=%s", stopped, "--").stdout.strip() if stopped else ""
     if rebase_in_progress(wt):
         git(wt, "rebase", "--abort", write=True, check=False, env=rebase_env())
     if stopped:
@@ -373,7 +378,7 @@ def check_result(repo, base, new, plan, raw):
             raise Refused(f"the rebase result differs from the plan: commit {n} ({repo.short(sha)}) has a different "
                           f"author than {repo.short(orig.sha)}")
     if repo.out("rev-parse", f"{new}^{{tree}}") != repo.out("rev-parse", f"{raw}^{{tree}}"):
-        paths = repo.git("diff", "--name-only", raw, new).stdout.splitlines()
+        paths = repo.git("diff", "--name-only", raw, new, "--").stdout.splitlines()
         raise Refused("the tidied files differ from the raw history", paths)
 
 
@@ -475,7 +480,7 @@ MARK = "\x01"
 
 def graph(repo, tips, base, raw_only=None):
     out = repo.git("log", "--graph", "--topo-order", "--boundary", "--color=never", "--decorate=short",
-                   f"--format={MARK}%H{MARK}%h%d %s", *tips, f"^{base}").stdout
+                   f"--format={MARK}%H{MARK}%h%d %s", *tips, f"^{base}", "--").stdout
     lines = []  # (graph prefix, sha or None, text)
     for line in out.splitlines():
         if MARK in line:
@@ -509,23 +514,23 @@ def push_remote(repo, branch):
 
 def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note):
     repo, branch, tag, slug = ctx.repo, ctx.branch, ctx.tag, ctx.slug
-    raw_only = set(repo.out("rev-list", f"refs/tags/{tag}", f"^refs/heads/{branch}").split())
+    raw_only = set(repo.out("rev-list", f"refs/tags/{tag}", f"^refs/heads/{branch}", "--").split())
     b = repo.short(base)
-    n = repo.out("rev-list", "--count", f"{base}..refs/tags/{tag}")
-    m = repo.out("rev-list", "--count", f"{base}..refs/heads/{branch}")
+    n = repo.out("rev-list", "--count", f"{base}..refs/tags/{tag}", "--")
+    m = repo.out("rev-list", "--count", f"{base}..refs/heads/{branch}", "--")
     remote = push_remote(repo, branch)
     lines = [header, ""]
-    lines += graph(repo, [branch, tag], base, raw_only)
+    lines += graph(repo, [f"refs/heads/{branch}", f"refs/tags/{tag}"], base, raw_only)
     lines += ["", f"  {n} commits → {m}", f"  {files_line}", f"  {tests_line}", "",
               "  fold map (tidy ← original + fixups):"]
     for (orig, fixups), tidy in zip(plan, tidy_shas):
         lines.append(f"    {tidy} ← {fold(repo, orig, fixups)}  {orig.subject}")
     lines += ["",
-              f"  see it again:  git log --graph --oneline --boundary {b}..{branch} {b}..{tag}",
+              f"  see it again:  git log --graph --oneline --boundary {b}..refs/heads/{branch} {b}..refs/tags/{tag} --",
               f"                 sdlc-tidy {slug} --show",
-              f"  undo:          git reset --hard {tag}",
-              f"  push (yours):  git push --force-with-lease {remote} {branch}",
-              f"                 git push {remote} {tag}"]
+              f"  undo:          git reset --hard refs/tags/{tag}",
+              f"  push (yours):  git push --force-with-lease {remote} refs/heads/{branch}",
+              f"                 git push {remote} refs/tags/{tag}"]
     if note and repo.ok("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}"):
         lines.append(f"  note: {remote}/{branch} still has the raw history; the first push above replaces it")
     print("\n".join(lines))
@@ -623,7 +628,7 @@ def tidy(args, ctx):
                    note=True)
         sys.stdout.flush()
     except Exception as e:
-        summary_failed(e, header, f"  undo:          git reset --hard {ctx.tag}")
+        summary_failed(e, header, f"  undo:          git reset --hard refs/tags/{ctx.tag}")
     return 0
 
 

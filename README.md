@@ -83,10 +83,11 @@ Every agent declares two hooks in its own frontmatter, so they run only while an
 main session:
 
 - [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies `git push`, `gh pr create` / `merge` and `git commit` on
-  main or master for every sdlc agent. It also denies every sdlc agent `git rebase`, a `git pull` that rebases, and any
-  `sdlc-tidy` run other than the read-only `sdlc-tidy <slug> --show`. It reads commands as shell words, so a commit
-  message, heredoc or comment that mentions them is fine. It denies the implementer any edit to test files or `docs/specs/`. Test paths
-  have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a project can list its own regular
+  main or master for every sdlc agent. It also denies every sdlc agent `git rebase`, every `git pull`, and any
+  `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. It is a strict word rule, not a shell parser: a command
+  that mentions `rebase`, `sdlc-tidy` or `git … pull` is denied unless it is a plain read-only command (such as `cat`,
+  `grep` or `git log`), so a commit message that mentions them is denied too, on purpose. It denies the implementer
+  any edit to test files or `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a project can list its own regular
   expressions in `.sdlc/test-paths`.
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
   `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
@@ -154,14 +155,14 @@ sdlc-tidy: tidied feature/x; raw history kept as sdlc/x/raw
     fd4ff01 ← 9c68989 + 4cc202c  Implement x
     c5ce833 ← 1e62a82  Document x
 
-  see it again:  git log --graph --oneline --boundary 4ee37c2..feature/x 4ee37c2..sdlc/x/raw
+  see it again:  git log --graph --oneline --boundary 4ee37c2..refs/heads/feature/x 4ee37c2..refs/tags/sdlc/x/raw --
                  sdlc-tidy x --show
-  undo:          git reset --hard sdlc/x/raw
-  push (yours):  git push --force-with-lease origin feature/x
-                 git push origin sdlc/x/raw
+  undo:          git reset --hard refs/tags/sdlc/x/raw
+  push (yours):  git push --force-with-lease origin refs/heads/feature/x
+                 git push origin refs/tags/sdlc/x/raw
 ```
 
-To undo, run `git reset --hard sdlc/<slug>/raw`. It never pushes: the push commands are printed for the person.
+To undo, run `git reset --hard refs/tags/sdlc/<slug>/raw`. It never pushes: the push commands are printed for the person.
 
 ## Install
 
