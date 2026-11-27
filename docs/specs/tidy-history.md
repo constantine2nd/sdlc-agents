@@ -1,8 +1,11 @@
 # Tidy the branch history at gate 3 (`bin/sdlc-tidy`)
-Status: approved at gate 2; Amendment 1 (fix round) · Author: sdlc-spec-writer · Date: 2026-11-27
+Status: approved at gate 2; Amendment 1 (fix round); Amendment 2 (strict guard, ref fixes) · Author: sdlc-spec-writer · Date: 2026-11-27
 
 Amendment 1 changes R2, R4, R9, R11, R12, R16, R17, R18, R20 and R21, and adds R26, R27, E20-E29, M27 and the
 "Amendment 1" section (separate steps for the test writer and the implementer). Changed or new items are marked (A1).
+Amendment 2 replaces the A1 word-parser guard with a strict word rule (R21; E27-E29 rewritten), changes R7 and R18, adds
+R28, E30 and E31 and the "Amendment 2" section, and records two follow-ups. Its items are marked (A2), and the A1 guard
+text it supersedes has been removed.
 
 ## Summary
 A new script, `bin/sdlc-tidy <slug>`, folds the `fixup!` commits on a feature branch into the commits they fix. It keeps
@@ -64,8 +67,8 @@ Goals
   in one atomic step after every check has passed.
 - A summary shows what happened and gives the commands to see it again, undo it and push it.
 - A preview (`--show`) shows the same view without changing anything.
-- The sdlc agents cannot rebase or run the script, except its read-only `--show`. Only the orchestrator tidies, at
-  gate 3.
+- The sdlc agents cannot rebase, pull (A2) or run the script, except a plain read-only `--show` run. Only the
+  orchestrator tidies, at gate 3.
 
 Non-goals (do not build these)
 - Interactive conflict resolution. On a conflict the script refuses and the person folds by hand.
@@ -104,7 +107,10 @@ R6. The working tree must be clean: `git status --porcelain --untracked-files=no
     allowed). Otherwise the script refuses (M10) and lists up to 10 status lines.
 R7. The test command is `--test-cmd CMD` if given. Otherwise it is the first line of `<toplevel>/.sdlc/test-cmd` that is
     not empty and does not start with `#`, stripped. With `--no-tests` no tests run, and the summary says so. With
-    none of these, the script refuses (M11). This check is skipped with `--show`.
+    none of these, the script refuses (M11). This check is skipped with `--show`. (A2) A `--test-cmd` value that is
+    empty or only whitespace counts as no test command (M11); it is never run as `sh -c ""`, which would pass.
+    `.sdlc/test-cmd` lines that are empty after stripping are already skipped, so a file with only blank and `#` lines
+    also gives M11.
 R8. The range must be linear: a commit with more than one parent refuses (M12). A commit whose subject starts with
     `squash! ` or `amend! `, or a fixup whose subject has one of those after its `fixup! ` prefixes, refuses (M13).
 R9. (A1) Each fixup's target is resolved by the script, following git's autosquash rules but refusing wherever git
@@ -204,37 +210,36 @@ R20. (A1) Every refusal prints on stderr a line that starts with `sdlc-tidy: ref
     from the "Messages" table. It is the first stderr line, except that the R14 progress line
     (`sdlc-tidy: running tests: <cmd>`) may come before it. Detail lines, if any, follow it, each indented two spaces.
     Nothing about a refusal goes to stdout.
-R21. (A1) `hooks/guard.py` must deny every sdlc agent a Bash command that (a) runs `git rebase`, (b) runs a `git pull`
-    that rebases, or (c) runs `sdlc-tidy` other than as a genuine `--show` run. It decides on shell words, not raw
-    text. Rules 1-3 are unchanged. Precisely:
-    - **Splitting.** The lexer in "Guard rule" splits the command into simple commands (lists of words, quotes
-      removed). Unquoted `;`, `&`, `|`, `(`, `)` and newlines separate commands. The bodies of `$(...)` and of
-      backticks, unquoted or inside double quotes, are commands of their own. Heredoc bodies, comments and redirection
-      targets are data and are dropped. A backslash-newline joins lines.
-    - **Read-only commands.** In each simple command, leading `NAME=value` words are skipped. If the command word's
-      basename is in the read-only list (`cat less more head tail ls stat file wc grep egrep fgrep rg diff cmp
-      readlink realpath basename dirname echo printf test [ chmod`), the command is allowed. If it is `eval`, its
-      arguments joined with spaces are checked as a command.
-    - **The deciding word.** Otherwise the first word, from the command word on, whose basename is `git`, `sdlc-tidy`
-      or a shell (`sh bash dash zsh ksh`) decides. Words containing `=` are skipped.
-      - `git`: skip the global options. `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix` and
-        `--config-env` take the next word; any other word starting with `-` is a flag. The next word is the
-        subcommand. `rebase` is denied. `pull` is denied if it rebases. Whether it rebases is decided by the first of
-        these that applies:
-        1. the last of `--rebase`, `--rebase=<v>`, `--no-rebase`, or `-r` (or a short-flag cluster containing `r`)
-           before a bare `--`;
-        2. the last global `-c pull.rebase[=<v>]` or `-c branch.<x>.rebase[=<v>]`, where no value means true;
-        3. the repository's `branch.<current>.rebase`, then `pull.rebase`, read with `git -C <dir> config --get`.
-           `<dir>` is the hook's cwd, joined with the last `-C` value if there is one. Unset means no rebase.
-        A value of `false`, `no`, `off` or `0` (any case) means no rebase. Any other value means it rebases.
-      - `sdlc-tidy`: this is a run. It is allowed only if the words after it contain `--show` before any bare `--`.
-      - A shell: if its options contain `-c`, alone or in a short cluster such as `-lc` (`-o` and `+o` take a value),
-        the word after it is checked as a command. Otherwise scanning goes on with the next word, so
-        `bash bin/sdlc-tidy x` is a run.
-    - **Nesting.** Checks through `sh -c` and `eval` nest at most 5 levels; anything deeper is denied.
-    - **Unparseable commands.** If the lexer cannot split the command (an unterminated quote, `$(` or backtick), it is
-      denied only if its raw text contains `sdlc-tidy` or `rebase`. Otherwise this rule makes no decision.
-    - **Not governed.** The main session and agents not named `sdlc-*`. The reason text is given in the Design.
+R21. (A2) `hooks/guard.py` rule 4 must deny an sdlc agent's Bash command whenever it could rebase, pull, or run
+    `sdlc-tidy` other than as a plain `--show` run. It uses no shell parser. It is a strict word rule with two
+    exceptions (code in "Guard rule (R21, A2)"):
+    - **Trigger.** Remove every `'`, `"` and `\` from the command text. The command is triggered if the result
+      contains `rebase`, `sdlc-tidy` or `git-pull` (case-sensitive substrings; `git-rebase` is covered by `rebase`),
+      or the word `git` followed anywhere later by the word `pull` (regex `\bgit\b.*\bpull\b`, across lines). A
+      triggered command is denied unless (a) or (b) holds. A command without a trigger gets no decision from rule 4.
+    - **(a) Read-only use.** All of these must hold:
+      - the raw command contains none of `$`, backtick, `<`, `>`, `(`, `)` or a newline;
+      - split at `||`, `&&`, `|` and `;`, every segment is non-empty, has no other `&`, and splits with
+        `shlex.split`;
+      - each segment's first word is exactly (no path) one of `cat head tail ls stat file wc grep egrep fgrep diff
+        cmp readlink realpath basename dirname echo printf test cd pwd`, or is `git` with the second word exactly one
+        of `log show diff status grep blame`. That leaves no room for global options such as `-c`, `-C` or
+        `--git-dir`;
+      - in a `git grep` segment, no word starts with `-O` or `--open-files-in-pager` (they run a program).
+    - **(b) A plain `--show` run.** All of these must hold:
+      - the stripped command consists only of the characters `A-Z a-z 0-9 . _ / ~ ^ @ -` and spaces;
+      - its first word is the script: `sdlc-tidy`, or a path of those characters ending in `/sdlc-tidy`, optionally
+        starting with `~/`, `/`, `./` or `../`;
+      - the other words are exactly one slug (starting with a letter or digit) and `--show` once, plus optionally
+        `--allow-mixed` once and `--base <ref>` once (the ref starting with a letter or digit), in any order.
+      Nothing else is allowed: no `--`, `--test-cmd`, `--no-tests` or `--timeout`, no `=` forms, no launcher such as
+      `python3`, no quotes, no second command.
+    - **Every `git pull` is denied**, whatever its flags or config. The agents work on the local branch, and the
+      person syncs. No config is read.
+    - **Over-blocking is intended.** A commit message, heredoc, comment or assignment that mentions `rebase`,
+      `sdlc-tidy` or `git … pull` is denied. Until spec 2 makes the agents stop committing, the orchestrator makes
+      such commits.
+    - **Not governed:** the main session and agents not named `sdlc-*`. Rules 1-3 are unchanged.
     Every example in the GuardBash test rows behaves as listed there.
 R22. `install.sh` must link every file in `bin/` into `$CLAUDE_DIR/bin/` (creating the folder), with the existing
     `link` function, so that `~/.claude/bin/sdlc-tidy` and `~/.claude/bin/sdlc-runs` exist after install.
@@ -257,6 +262,12 @@ R27. (A1) Any git command that fails before the update, and is not covered by an
     `git <subcommand> failed: <detail>`. `<subcommand>` is the first git argument after the global options. `<detail>`
     is the first stderr line that starts with `fatal:` or `error:`, else the first non-empty stderr line, else
     `exit <code>`. `git worktree add` runs with `--quiet`, so that its "Preparing worktree" line is never the reason.
+R28. (A2) Refs are passed to git fully qualified (`refs/heads/<branch>`, `refs/tags/<tag>`) or as full hashes, never
+    as short branch or tag names. Every `git log`, `git rev-list` and `git diff` call that takes revisions ends its
+    revision list with `--`. The user's `--base` value goes only to `rev-parse --verify` and `merge-base`, which take
+    no paths. The printed commands follow the same rule (see the summary block in "Output formats") and stay
+    copy-pasteable. So everything works when the branch or tag name is also a path in the working tree, for example
+    a branch named `docs`, `tests` or `bin`.
 
 ## Design
 
@@ -264,7 +275,7 @@ R27. (A1) Any git command that fails before the update, and is not covered by an
 | File | Change |
 |---|---|
 | `bin/sdlc-tidy` (new) | The script. Mode 100755. |
-| `hooks/guard.py` | Rule 4 (A1): a small shell lexer; deny `git rebase`, a `git pull` that rebases, and any `sdlc-tidy` run other than a genuine `--show` run. |
+| `hooks/guard.py` | Rule 4 (A2): a strict word rule with two exceptions, no parser; deny `git rebase`, every `git pull`, and any `sdlc-tidy` run other than a plain `--show` run. |
 | `install.sh` | Link `bin/*` into `$CLAUDE_DIR/bin/`. |
 | `PIPELINE.md` | Tidy step at gate 3, and a reference to it from the bug pipeline. |
 | `README.md` | Diagram, design rule, guard bullet, new section, install text. |
@@ -371,8 +382,9 @@ Non-refusal lines:
 stdout is written as UTF-8 (`sys.stdout.reconfigure(encoding="utf-8")` at start-up). Tests decode it as UTF-8.
 
 **Graph.** The script runs
-`git --no-pager -c log.showSignature=false log --graph --topo-order --boundary --color=never --decorate=short --format=<fmt> <tips> ^<base>`,
-where the tips are `<branch> <tag>` in the summary and after-view, and `HEAD` in the preview. Each commit line is shown
+`git --no-pager -c log.showSignature=false log --graph --topo-order --boundary --color=never --decorate=short --format=<fmt> <tips> ^<base> --`,
+where the tips are `refs/heads/<branch> refs/tags/<tag>` in the summary and after-view, and `HEAD` in the preview
+(A2, R28). Each commit line is shown
 as git's graph prefix followed by `<short><decorations> <subject>`, as `--oneline --decorate=short` would show it. To
 know which commit a line belongs to, `<fmt>` may carry the full hash in a marker that the script removes before
 printing. Each graph line is indented two spaces. Shortening applies only in the summary and the after-view: the
@@ -395,14 +407,16 @@ sdlc-tidy: tidied <branch>; raw history kept as <tag>
     <tidy> ← <orig> + <fix1> + <fix2>  <subject>
     <tidy> ← <orig>  <subject>                 ← a commit with no fixups (it stays in place, its diff unchanged)
 
-  see it again:  git log --graph --oneline --boundary <base>..<branch> <base>..<tag>
+  see it again:  git log --graph --oneline --boundary <base>..refs/heads/<branch> <base>..refs/tags/<tag> --
                  sdlc-tidy <slug> --show
-  undo:          git reset --hard <tag>
-  push (yours):  git push --force-with-lease <remote> <branch>
-                 git push <remote> <tag>
+  undo:          git reset --hard refs/tags/<tag>
+  push (yours):  git push --force-with-lease <remote> refs/heads/<branch>
+                 git push <remote> refs/tags/<tag>
   note: <remote>/<branch> still has the raw history; the first push above replaces it
 ```
-- N = `git rev-list --count <base>..<tag>`; M = `git rev-list --count <base>..<branch>`.
+- N = `git rev-list --count <base>..refs/tags/<tag> --`; M = `git rev-list --count <base>..refs/heads/<branch> --`.
+- (A2) The four command lines use fully qualified refs, and the log command ends with `--` (R28). The `note:` line
+  keeps the short `<remote>/<branch>` form, because it is prose.
 - The fold map has one line per tidy commit, oldest first. The fixups are listed in branch order, including
   fixups of fixups. `<subject>` is the original commit's subject, after two spaces.
 - (A1) `<remote>` is the push remote, in git's own order: the first set value of `branch.<branch>.pushRemote`, then
@@ -442,301 +456,92 @@ tag exists.
   i-th planned commit's message, else `?` repeated to the width of `<orig>`;
 - the pushed-branch note is omitted.
 
-### Guard rule (R21, A1)
-Replace `REBASE`, `TIDY`, `END_OF_COMMAND`, `tidy_changes_state` and `import shlex` in hooks/guard.py with the code
-below. Keep `PUSH_OR_PR`, `COMMIT`, rules 1-3 and the existing `current_branch(cwd)` helper, which `pull_rebases`
-reuses. Python's `shlex` alone is not enough here: it treats newlines as spaces and knows nothing of heredocs, so a
-commit message passed by heredoc would be read as commands.
+### Guard rule (R21, A2)
+Remove everything rule 4 added in A1: `SHELLS`, the old `READ_ONLY`, `GIT_OPTS_WITH_VALUE`, `FALSE_WORDS`,
+`ASSIGNMENT`, `MAX_DEPTH`, `Unparsed`, `shell_commands`, `_parse`, `_double`, the old `rule4_violation`, `violates`,
+`is_show_run`, `shell_c_argument`, `git_rebases`, `pull_rebases` and `git_config`. Add `import shlex` and the code
+below. Keep `PUSH_OR_PR`, `COMMIT`, rules 1-3 and `current_branch` (used by rule 2).
 ```python
-SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
-READ_ONLY = {"cat", "less", "more", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "rg", "diff",
-             "cmp", "readlink", "realpath", "basename", "dirname", "echo", "printf", "test", "[", "chmod"}
-GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
-FALSE_WORDS = {"false", "no", "off", "0"}
-ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-MAX_DEPTH = 5
+RULE4_WORDS = ("rebase", "sdlc-tidy", "git-pull")
+GIT_PULL = re.compile(r"\bgit\b.*\bpull\b", re.S)
+QUOTES = {ord(c): None for c in "'\"\\"}
+READ_ONLY = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "diff", "cmp", "readlink",
+             "realpath", "basename", "dirname", "echo", "printf", "test", "cd", "pwd"}
+GIT_READ_ONLY = {"log", "show", "diff", "status", "grep", "blame"}
+SEPARATOR = re.compile(r"\|\||&&|[|;]")
+NOT_READ_ONLY_CHARS = set("$`<>()\n")
+SHOW_CHARS = re.compile(r"[A-Za-z0-9._/~^@ -]+")
+SCRIPT = re.compile(r"(?:~/|/|\.{1,2}/)?(?:[A-Za-z0-9._-]+/)*sdlc-tidy")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^@-]*")
 
 
-class Unparsed(ValueError):
-    pass
-
-
-def shell_commands(text):
-    commands = []
-    _parse(text, 0, commands, None)
-    return commands
-
-
-def _parse(text, i, commands, closer):
-    n = len(text)
-    words, word = [], []
-    state = {"in_word": False, "drop": None}
-    heredocs = []
-    depth = 0
-
-    def end_word():
-        if state["in_word"]:
-            w = "".join(word)
-            if state["drop"] is None:
-                words.append(w)
-            elif state["drop"] != "redirect":
-                heredocs.append((w, state["drop"] == "heredoc-"))
-            state["drop"] = None
-        word.clear()
-        state["in_word"] = False
-
-    def end_command():
-        end_word()
-        if words:
-            commands.append(list(words))
-        words.clear()
-
-    while i < n:
-        c = text[i]
-        if c == closer and closer == "`":
-            end_command()
-            return i + 1
-        if c == ")" and closer == ")" and depth == 0:
-            end_command()
-            return i + 1
-        if c in " \t":
-            end_word()
-            i += 1
-        elif c == "\n":
-            end_command()
-            i += 1
-            for delim, strip in heredocs:
-                while i < n:
-                    j = text.find("\n", i)
-                    line = text[i:j if j >= 0 else n]
-                    i = j + 1 if j >= 0 else n
-                    if (line.lstrip("\t") if strip else line) == delim:
-                        break
-            heredocs.clear()
-        elif c == "\\":
-            if i + 1 < n and text[i + 1] != "\n":
-                word.append(text[i + 1])
-                state["in_word"] = True
-            i += 2
-        elif c == "'":
-            j = text.find("'", i + 1)
-            if j < 0:
-                raise Unparsed("unterminated '")
-            word.append(text[i + 1:j])
-            state["in_word"] = True
-            i = j + 1
-        elif c == "$" and text.startswith("$'", i):
-            j = i + 2
-            while j < n and text[j] != "'":
-                j += 2 if text[j] == "\\" else 1
-            if j >= n:
-                raise Unparsed("unterminated $'")
-            word.append(text[i + 2:j])
-            state["in_word"] = True
-            i = j + 1
-        elif c == '"':
-            i = _double(text, i + 1, word, commands)
-            state["in_word"] = True
-        elif c == "$" and text.startswith("$(", i):
-            j = _parse(text, i + 2, commands, ")")
-            word.append(text[i:j])
-            state["in_word"] = True
-            i = j
-        elif c == "`":
-            j = _parse(text, i + 1, commands, "`")
-            word.append(text[i:j])
-            state["in_word"] = True
-            i = j
-        elif c == "#" and not state["in_word"]:
-            j = text.find("\n", i)
-            i = j if j >= 0 else n
-        elif c in ";&|()":
-            if closer == ")" and c == "(":
-                depth += 1
-            elif closer == ")" and c == ")":
-                depth -= 1
-            end_command()
-            i += 1
-        elif c in "<>":
-            end_word()
-            if text.startswith("<<<", i):
-                state["drop"], i = "redirect", i + 3
-            elif text.startswith("<<-", i):
-                state["drop"], i = "heredoc-", i + 3
-            elif text.startswith("<<", i):
-                state["drop"], i = "heredoc", i + 2
-            else:
-                i += 1
-                while i < n and text[i] in "<>&|":
-                    i += 1
-                state["drop"] = "redirect"
-        else:
-            word.append(c)
-            state["in_word"] = True
-            i += 1
-    if closer:
-        raise Unparsed("unterminated " + closer)
-    end_command()
-    return n
-
-
-def _double(text, i, word, commands):
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c == '"':
-            return i + 1
-        if c == "\\" and i + 1 < n and text[i + 1] in '"\\$`\n':
-            if text[i + 1] != "\n":
-                word.append(text[i + 1])
-            i += 2
-        elif c == "$" and text.startswith("$(", i):
-            j = _parse(text, i + 2, commands, ")")
-            word.append(text[i:j])
-            i = j
-        elif c == "`":
-            j = _parse(text, i + 1, commands, "`")
-            word.append(text[i:j])
-            i = j
-        else:
-            word.append(c)
-            i += 1
-    raise Unparsed('unterminated "')
-
-
-def rule4_violation(command, cwd, depth=0):
-    if depth > MAX_DEPTH:
-        return True
-    try:
-        commands = shell_commands(command)
-    except Unparsed:
-        return "sdlc-tidy" in command or "rebase" in command
-    return any(violates(words, cwd, depth) for words in commands)
-
-
-def violates(words, cwd, depth):
-    while words and ASSIGNMENT.match(words[0]):
-        words = words[1:]
-    if not words:
+def rule4_violation(command):
+    """Rule 4: True if the command could rebase, pull, or run sdlc-tidy other than a plain --show run."""
+    text = command.translate(QUOTES)
+    if not (any(word in text for word in RULE4_WORDS) or GIT_PULL.search(text)):
         return False
-    name = os.path.basename(words[0])
-    if name in READ_ONLY:
+    return not (read_only_use(command) or show_run(command))
+
+
+def read_only_use(command):
+    """Exception (a): only read-only commands, joined by | ; && ||, and no $ ` < > ( ) or newline."""
+    if any(c in NOT_READ_ONLY_CHARS for c in command):
         return False
-    if name == "eval":
-        return rule4_violation(" ".join(words[1:]), cwd, depth + 1)
-    for k, w in enumerate(words):
-        if "=" in w:
-            continue
-        base = os.path.basename(w)
-        if base == "git":
-            return git_rebases(words[k + 1:], cwd)
-        if base == "sdlc-tidy":
-            return not is_show_run(words[k + 1:])
-        if base in SHELLS:
-            script = shell_c_argument(words[k + 1:])
-            if script is not None:
-                return rule4_violation(script, cwd, depth + 1)
-    return False
-
-
-def is_show_run(args):
-    for a in args:
-        if a == "--":
+    for segment in SEPARATOR.split(command):
+        if "&" in segment:
             return False
-        if a == "--show":
-            return True
-    return False
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return False
+        if not words:
+            return False
+        if words[0] == "git":
+            if len(words) < 2 or words[1] not in GIT_READ_ONLY:
+                return False
+            if words[1] == "grep" and any(w.startswith(("-O", "--open-files-in-pager")) for w in words[2:]):
+                return False
+        elif words[0] not in READ_ONLY:
+            return False
+    return True
 
 
-def shell_c_argument(args):
-    j = 0
-    while j < len(args):
-        a = args[j]
-        if a in ("-o", "+o"):
-            j += 2
-            continue
-        if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a):
-            return args[j + 1] if j + 1 < len(args) else ""
-        if a == "--" or not a.startswith(("-", "+")):
-            return None
-        j += 1
-    return None
-
-
-def git_rebases(args, cwd):
-    repo, config, j = cwd, [], 0
-    while j < len(args):
-        a = args[j]
-        if a in GIT_OPTS_WITH_VALUE:
-            value = args[j + 1] if j + 1 < len(args) else ""
-            if a == "-C":
-                repo = os.path.join(repo, os.path.expanduser(value))
-            elif a == "-c":
-                config.append(value)
-            j += 2
-        elif a.startswith("-"):
-            j += 1
-        else:
-            break
-    if j >= len(args):
+def show_run(command):
+    """Exception (b): exactly one plain `sdlc-tidy <slug> --show` run, optional --base <ref> and --allow-mixed."""
+    command = command.strip()
+    if not SHOW_CHARS.fullmatch(command):
         return False
-    sub, rest = args[j], args[j + 1:]
-    if sub == "rebase":
-        return True
-    if sub == "pull":
-        return pull_rebases(rest, config, repo)
-    return False
-
-
-def pull_rebases(rest, config, repo):
-    decided = None
-    for a in rest:
-        if a == "--":
-            break
-        if a == "--no-rebase":
-            decided = False
-        elif a == "--rebase":
-            decided = True
-        elif a.startswith("--rebase="):
-            decided = a.split("=", 1)[1].lower() not in FALSE_WORDS
-        elif re.fullmatch(r"-[A-Za-z]*r[A-Za-z]*", a):
-            decided = True
-    if decided is not None:
-        return decided
-    for item in config:
-        key, _, value = item.partition("=")
-        key = key.lower()
-        if key == "pull.rebase" or (key.startswith("branch.") and key.endswith(".rebase")):
-            decided = value.lower() not in FALSE_WORDS
-    if decided is not None:
-        return decided
-    branch = current_branch(repo)
-    for key in ([f"branch.{branch}.rebase"] if branch and branch != "HEAD" else []) + ["pull.rebase"]:
-        value = git_config(repo, key)
-        if value is not None:
-            return value.lower() not in FALSE_WORDS
-    return False
-def git_config(repo, key):
-    try:
-        out = subprocess.run(["git", "-C", repo, "config", "--get", key], capture_output=True, text=True, timeout=5)
-        return out.stdout.strip() if out.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        return None
+    words = command.split()
+    if not SCRIPT.fullmatch(words[0]):
+        return False
+    slug, seen, rest, i = None, [], words[1:], 0
+    while i < len(rest):
+        word = rest[i]
+        if word in ("--show", "--allow-mixed") and word not in seen:
+            seen.append(word)
+        elif word == "--base" and word not in seen and i + 1 < len(rest) and NAME.fullmatch(rest[i + 1]):
+            seen.append(word)
+            i += 1
+        elif slug is None and NAME.fullmatch(word):
+            slug = word
+        else:
+            return False
+        i += 1
+    return slug is not None and "--show" in seen
 ```
 In `main()`, inside the Bash branch and after the push and commit rules:
 ```python
-if rule4_violation(command, cwd):
-    deny(f"{agent} may not rebase (git rebase, or a git pull that rebases) or run sdlc-tidy other than "
-         "`sdlc-tidy <slug> --show`. Stop and report: the orchestrator tidies the history at the final gate, "
-         "after the person's OK.")
+if rule4_violation(command):
+    deny(f"{agent} may not rebase, pull, or run sdlc-tidy other than a plain `sdlc-tidy <slug> --show`. A command "
+         "that mentions rebase, sdlc-tidy or git pull passes only as a plain read-only command (cat, grep, "
+         "git log/show/diff/status/grep/blame, ...). Stop and report: the orchestrator does this at the final gate.")
 ```
-Module docstring, rule 4: "No sdlc agent may rebase (`git rebase`, or a `git pull` that rebases) or run sdlc-tidy,
-except the read-only `sdlc-tidy <slug> --show`. Commands are read as shell words: quoted text, heredoc bodies and
-comments are data."
+Module docstring, rule 4: "No sdlc agent may rebase, pull, or run sdlc-tidy, except a plain `sdlc-tidy <slug> --show`.
+A strict word rule: a command that mentions rebase, sdlc-tidy or git pull is denied unless it is a plain read-only
+command or a plain --show run."
 
-This code was run against every command in the GuardBash rows of the test plan (50 denied, 35 allowed, no mismatch).
-The config-dependent `git pull` cases in `GuardBash.test_pull_follows_the_repository_config` were also checked, on
-git 2.34.1 in throwaway repos.
+This code was run against every command in the GuardBash rows of the test plan: 102 denied and 32 allowed, with no
+mismatch. It reads no git config and starts no processes.
 
 ### install.sh (R22)
 After the hooks link (install.sh:35-36):
@@ -776,13 +581,17 @@ after its last `/`)."
 - Design rules table: add the row
   `| **Clean history, raw kept** | Corrections made as \`git commit --fixup\` commits are folded into the commits they fix at the end, after the person's OK, by \`sdlc-tidy\`. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |`
 - Hooks section (README.md:82-85): add to the guard bullet that it also denies every sdlc agent `git rebase`, a
-  `git pull` that rebases, and any `sdlc-tidy` run other than the read-only `sdlc-tidy <slug> --show`. (A1) Add that
-  it reads commands as shell words, so a commit message, heredoc or comment that mentions them is fine.
+  `git pull` that rebases, and any `sdlc-tidy` run other than the read-only `sdlc-tidy <slug> --show`. (A2, replacing
+  the A1 sentence) The bullet says instead: it denies `git rebase`, every `git pull`, and any `sdlc-tidy` run other
+  than a plain `sdlc-tidy <slug> --show`. It is a strict word rule, not a shell parser: a command that mentions
+  `rebase`, `sdlc-tidy` or `git … pull` is denied unless it is a plain read-only command (such as `cat`, `grep` or
+  `git log`), so a commit message that mentions them is denied too, on purpose.
 - README.md:90: `bin/sdlc-runs` becomes `~/.claude/bin/sdlc-runs` (installed by install.sh).
 - A new section `## Tidy the history`, after "Hooks and run log", containing: what it does (one paragraph); the usage
   line from R1; a flags table (`--base`, `--test-cmd`, `--no-tests`, `--timeout`, `--allow-mixed`, `--show`);
   `.sdlc/test-cmd` (one line, committed or git-ignored, because an untracked file makes the tree dirty); an example
-  summary in the "Output formats" layout; undo with `git reset --hard sdlc/<slug>/raw`; and that it never pushes.
+  summary in the "Output formats" layout; undo with `git reset --hard refs/tags/sdlc/<slug>/raw` (A2: fully qualified, as printed); and that it never pushes.
+  The example summary uses the A2 command lines.
 - Install section (README.md:110): "links the agents, skills, hooks and `bin/` scripts into `~/.claude`".
 
 ### Test helpers (tests/test_tidy.py)
@@ -855,13 +664,20 @@ E24. (A1) A commit becomes empty during the fold (for example a merge driver res
 E25. (A1) The summary cannot be printed after the refs moved (stdout is a closed pipe, or a git call in the summary
      fails) → the warning on stderr, exit 0. The tag and the moved branch stand.
 E26. (A1) The range has `squash!`/`amend!` commits but no fixups → N1 plus N1-note, exit 0 (in `--show` too).
-E27. (A1) Guard, data versus runs: `sdlc-tidy` or `rebase` appearing only as data (a commit message, heredoc body,
-     comment, assignment, quoted argument, or an argument of a read-only command) → no decision. Through a wrapper
-     (`timeout`, `nohup`, `time`, `exec`, `xargs`, `command`, `env`, an interpreter, `sh -c`, `eval`, `$(...)`, backticks)
-     → it counts as a run.
-E28. (A1) Guard, `sdlc-tidy -- --show` (or `--show` only after `--`) → denied: it is not a genuine `--show` run.
-E29. (A1) Guard, a `git pull` that rebases (flag, `-c` config or repository config) → denied. `git pull --no-rebase`,
-     `--rebase=false`, and a plain `git pull` with no rebase config → allowed.
+E27. (A2) Guard, mentions: any command whose quote-stripped text contains `rebase`, `sdlc-tidy`, `git-pull` or
+     `git … pull` is denied unless it is a plain read-only use (R21 a) or a plain `--show` run (R21 b). This covers
+     commit messages, heredocs, comments, assignments and quoted arguments, and every former bypass that keeps the
+     word: wrappers, launchers, `sh -c`, `eval`, `$(...)`, backticks, process substitution, numbered and `&>`
+     redirections, heredoc-to-shell, variables, globs, brace expansion, `$'...'`, the `git-rebase` binary,
+     `rg --pre`, and aliases that contain the word.
+E28. (A2) Guard, `sdlc-tidy … --show` with anything beyond `--base <ref>` and `--allow-mixed` (a `--`, `--test-cmd`,
+     `--no-tests`, a launcher, quotes, `$HOME`, a pipe or a second command) → denied.
+E29. (A2) Guard, every `git pull` → denied, whatever its flags, `-c` options, redirections or the repository config.
+E30. (A2) The branch name is also a path in the working tree, for example branch `tests` with a `tests/` folder. The
+     tidy, the summary, the preview and the after-view all work, and the printed see-again command runs without
+     "ambiguous argument".
+E31. (A2) `--test-cmd ""` or `--test-cmd "   "` → M11, as for a missing test command. A `.sdlc/test-cmd` with only blank
+     and `#` lines → M11.
 
 ## Test plan
 All script tests live in `tests/test_tidy.py` (new) and are black-box: they run the script as a subprocess in a
@@ -885,6 +701,7 @@ has one entry; `refs/tags/sdlc/x/raw` does not exist (unless the test made it).
 | `Prechecks.test_dirty_tree_is_refused_but_ignored_files_are_fine` (modified, staged, untracked; then a file in `.gitignore` passes) | R6, E2 | integration | tests/test_tidy.py |
 | `Prechecks.test_test_command_from_file_and_flag_overrides_it` (the file says `false`, `--test-cmd true` passes; comment and blank lines in the file are skipped) | R7 | integration | tests/test_tidy.py |
 | `Prechecks.test_no_test_command_is_refused` | R7, E13 | integration | tests/test_tidy.py |
+| **A2 new:** `Prechecks.test_empty_test_command_is_refused` (`--test-cmd ""` and `--test-cmd "   "` → M11, `snapshot()` unchanged, no tag; a `.sdlc/test-cmd` with only blank and `#` lines → M11; `--show --test-cmd ""` still prints the preview, exit 0) | R7, E31 | integration | tests/test_tidy.py |
 | `Plan.test_merge_commit_in_range_is_refused` | R8, E10 | integration | tests/test_tidy.py |
 | `Plan.test_squash_and_amend_commits_are_refused` (`git commit --squash=`, `--fixup=amend:`) | R8 | integration | tests/test_tidy.py |
 | `Plan.test_fixup_with_no_earlier_match_is_refused` | R9, E6 | integration | tests/test_tidy.py |
@@ -913,9 +730,10 @@ has one entry; `refs/tags/sdlc/x/raw` does not exist (unless the test made it).
 | `Tidy.test_interrupt_changes_nothing` (`--test-cmd 'kill -INT $PPID; sleep 30'`: exit 130, the interrupt line, `snapshot()` unchanged, one worktree, no tag) | R16, E18 | integration | tests/test_tidy.py |
 | `Tidy.test_never_pushes_or_touches_other_refs` (a bare repo as `origin` with the branch pushed and another tag `v1`: after the tidy, the remote's refs and `v1` are unchanged; the `note:` line appears) | R17, R18, E15 | integration | tests/test_tidy.py |
 | `Tidy.test_needs_no_global_identity` (`HOME` = an empty folder, `GIT_CONFIG_GLOBAL=/dev/null`: the tidy succeeds) | R25 | integration | tests/test_tidy.py |
-| **A1 new:** `Summary.test_push_remote_follows_git_push_order` (standard fixture, one subtest each, the push lines checked exactly: only `branch.feature/x.remote=upstream` → `upstream`; plus `remote.pushDefault=origin` → `origin`; plus `branch.feature/x.pushRemote=mine` → `mine`; only `branch.feature/x.remote=.` → `origin`; and with `refs/remotes/mine/feature/x` created by `git update-ref` and pushRemote `mine`, the note names `mine/feature/x`) | R18, E15, E20 | integration | tests/test_tidy.py |
+| **A1 new, A2 changed:** `Summary.test_push_remote_follows_git_push_order` (A2: the push lines read `git push --force-with-lease <remote> refs/heads/feature/x` and `git push <remote> refs/tags/sdlc/x/raw`. standard fixture, one subtest each, the push lines checked exactly: only `branch.feature/x.remote=upstream` → `upstream`; plus `remote.pushDefault=origin` → `origin`; plus `branch.feature/x.pushRemote=mine` → `mine`; only `branch.feature/x.remote=.` → `origin`; and with `refs/remotes/mine/feature/x` created by `git update-ref` and pushRemote `mine`, the note names `mine/feature/x`) | R18, E15, E20 | integration | tests/test_tidy.py |
 | **A1 new:** `Summary.test_summary_failure_after_the_update_is_a_warning` (stdout is a pipe whose read end the test closes before the run: exit 0, stderr contains `sdlc-tidy: warning: the tidy is done, but the summary failed:` and no `refused`; the tag exists at the old HEAD and the branch has moved) | R26, E25 | integration | tests/test_tidy.py |
-| `Summary.test_summary_lines` (the standard fixture: the header; `7 commits → 4`; `final files identical to sdlc/x/raw ✓`; `tests: passed (true)`; the fold-map header and one line per tidy commit with `<tidy> ← <orig> + <fix>  <subject>`; the exact see-again, undo and push lines with `origin`; no `note:` line) | R18 | integration | tests/test_tidy.py |
+| **A2 new:** `Summary.test_branch_named_like_a_path` (standard fixture, then `git branch -m feature/x tests`, so the branch name is also the fixture's `tests/` folder. `--show` before the tidy prints the preview with a graph; the tidy exits 0 with the full summary, including graph lines; the printed see-again command, split with `shlex.split` and run in the repo, exits 0 with no "ambiguous argument" on stderr; `--show` after the tidy prints the after-view, exit 0) | R28, R18, R19, E30 | integration | tests/test_tidy.py |
+| **A2 changed:** `Summary.test_summary_lines` (A2: the command lines are now exactly `  see it again:  git log --graph --oneline --boundary <base>..refs/heads/feature/x <base>..refs/tags/sdlc/x/raw --`, `                 sdlc-tidy x --show`, `  undo:          git reset --hard refs/tags/sdlc/x/raw`, `  push (yours):  git push --force-with-lease origin refs/heads/feature/x` and `                 git push origin refs/tags/sdlc/x/raw`; everything else as before. The standard fixture: the header; `7 commits → 4`; `final files identical to sdlc/x/raw ✓`; `tests: passed (true)`; the fold-map header and one line per tidy commit with `<tidy> ← <orig> + <fix>  <subject>`; the exact see-again, undo and push lines with `origin`; no `note:` line) | R18 | integration | tests/test_tidy.py |
 | `Summary.test_no_tests_is_shown` (`--no-tests` → `tests: skipped (--no-tests)`) | R7, R18 | integration | tests/test_tidy.py |
 | `Summary.test_long_raw_trail_is_shortened` (1 stage commit + 7 fixups: the tag tip's hash and the oldest raw hash appear, the middle ones don't, `… 6 more raw commits` appears; with 1 stage + 3 fixups nothing is shortened) | R18 | integration | tests/test_tidy.py |
 | **A1 changed:** `Summary.test_refusals_go_to_stderr_only` (M5, M9, M23: stdout empty; for M5 and M9 the prefix is on stderr's first line; for M23 the first line is the progress line and the prefix is on the second) | R20 | integration | tests/test_tidy.py |
@@ -925,12 +743,15 @@ has one entry; `refs/tags/sdlc/x/raw` does not exist (unless the test made it).
 | `Show.test_after_view_from_the_raw_tag` (after a tidy: header `feature/x next to sdlc/x/raw; nothing changed`, the same fold map as the summary, `✓`; after one more commit with a changed file, the `✗` line) | R19 | integration | tests/test_tidy.py |
 | `Show.test_nothing_to_show` (no fixups, no tag → N1, exit 0) | R19, E5 | integration | tests/test_tidy.py |
 | `Show.test_show_with_other_flags_changes_nothing` (standard fixture, `--show --test-cmd 'touch <tmp>/ran' --timeout 1 --allow-mixed --base main`, then `--show --no-tests`: exit 0, the preview header, `<tmp>/ran` does not exist, `snapshot()` unchanged, no tag, one worktree) | R19, R21 | integration | tests/test_tidy.py |
-| **A1 changed:** `GuardBash.test_rebase_and_sdlc_tidy_are_denied` (for each of sdlc-implementer, sdlc-reviewer, sdlc-debugger, sdlc-doc-writer, sdlc-test-writer: `git rebase -i --autosquash main`, `git -C /x rebase main`, `git -c a=b rebase --continue`, `cd x && git rebase main`, `sdlc-tidy x`, `~/.claude/bin/sdlc-tidy x`, `python3 bin/sdlc-tidy x`, `python3 -I bin/sdlc-tidy x --no-tests`, `cd r && ~/.claude/bin/sdlc-tidy x`, `true \|\| sdlc-tidy x`, `FOO=1 sdlc-tidy x`, `env FOO=1 sdlc-tidy x`; A1 adds `timeout 600 sdlc-tidy x`, `nohup sdlc-tidy x`, `time sdlc-tidy x`, `exec sdlc-tidy x`, `xargs sdlc-tidy x`, `echo x \| xargs sdlc-tidy`, `command sdlc-tidy x`, `bash -c "sdlc-tidy x"`, `sh -lc 'cd r && sdlc-tidy x'`, `bash -o pipefail -c 'sdlc-tidy x'`, `env python3 ~/.claude/bin/sdlc-tidy x`, `/usr/bin/python3 bin/sdlc-tidy x`, `eval "sdlc-tidy x"`, `"$HOME/.claude/bin/sdlc-tidy" x`, `timeout 60 git rebase main`, `bash -c "git rebase main"`) | R21, E27 | unit | tests/test_hooks.py |
-| **A1 changed:** `GuardBash.test_only_a_real_show_run_of_sdlc_tidy_passes` (denied for every sdlc agent: `sdlc-tidy x --sh`, `sdlc-tidy x --test-cmd "echo --show"`, `sdlc-tidy x --test-cmd=--show`, `sdlc-tidy x --show; sdlc-tidy x`, `sdlc-tidy x --show && ~/.claude/bin/sdlc-tidy x --no-tests`, `sdlc-tidy x` + newline + `sdlc-tidy x --show`, `echo $(sdlc-tidy x)`, ``echo `sdlc-tidy x` ``, `echo "$(sdlc-tidy x)"`, `sdlc-tidy x --show $(sdlc-tidy x)`, `sdlc-tidy x --show 'unterminated`, `echo 'git rebase` (unterminated, mentions the rule's word); A1 adds `sdlc-tidy -- --show` and `sdlc-tidy x -- --show`; A1 removes `sdlc-tidy x --show --test-cmd "a\|b"`, now allowed) | R21, E27, E28 | unit | tests/test_hooks.py |
-| **A1 changed:** `GuardBash.test_sdlc_tidy_show_passes` (no decision for every sdlc agent: `sdlc-tidy x --show`, `sdlc-tidy --show x`, `~/.claude/bin/sdlc-tidy x --show`, `python3 -I bin/sdlc-tidy x --show --base main`, `cd r && ~/.claude/bin/sdlc-tidy x --show --allow-mixed`, `~/.claude/bin/sdlc-tidy x --show \| head -40`, `sdlc-tidy x --show --test-cmd "npm test"`; A1 adds `sdlc-tidy x --show --test-cmd "a\|b"`, `timeout 600 sdlc-tidy x --show`, `bash -c "sdlc-tidy x --show"`, `env python3 ~/.claude/bin/sdlc-tidy x --show`, `"$HOME/.claude/bin/sdlc-tidy" x --show`) | R21, E27 | unit | tests/test_hooks.py |
-| **A1 changed:** `GuardBash.test_mentioning_rebase_or_sdlc_tidy_passes` (no decision: `cat bin/sdlc-tidy`, `ls ~/.claude/bin/sdlc-tidy`, `grep -rn sdlc-tidy README.md`, `git log -p bin/sdlc-tidy`, `git diff main -- bin/sdlc-tidy`, `grep -n rebase PIPELINE.md`, `git config rebase.autoSquash true`, `python3 -m unittest discover -s tests`; A1 removes `git pull --rebase`, now denied; A1 adds `git commit -m "Guard: deny git rebase for sdlc agents"`, `git commit -m "sdlc-tidy: refuse a slug that starts with -"`, the heredoc commit `git commit -F - <<'EOF'` + newline + `sdlc-tidy: fold fixups into their stage commits` + newline + `sdlc-tidy x` + newline + `git rebase main` + newline + `EOF`, `cat <<-EOF > notes.txt` + newline + tab + `sdlc-tidy x` + newline + tab + `EOF` + newline + `git status`, `VAR=/path/bin/sdlc-tidy`, `p="bin/sdlc-tidy"`, `echo git rebase`, `git log --grep rebase`, `# sdlc-tidy x`, `echo 'sdlc-tidy x'`, `printf '%s\n' 'git rebase main'`, `git stash push -m "wip: rebase later"`, `git pull --no-rebase`, `git pull --rebase=false`, `echo 'unterminated`) | R21, E27, E29 | unit | tests/test_hooks.py |
-| **A1 new:** `GuardBash.test_pull_that_rebases_is_denied` (for every sdlc agent: `git pull --rebase`, `git pull -r`, `git pull --rebase=interactive`, `git pull --rebase=merges origin main`, `git -c pull.rebase=true pull`, `git -c pull.rebase pull`, `git -c branch.feature/x.rebase=true pull`, `git pull --no-rebase --rebase`) | R21, E29 | unit | tests/test_hooks.py |
-| **A1 new:** `GuardBash.test_pull_follows_the_repository_config` (a `GitRepo("feature/x")`; the guard runs with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1` added to its env, and `cwd` = the repo. Plain `git pull` with no config → no decision. After `pull.rebase=true`: `git pull` → deny, `git pull --ff-only` → deny, `git pull --no-rebase` → no decision, `git -c pull.rebase=false pull` → no decision. After `branch.feature/x.rebase=false`: `git pull` → no decision, and `git -C <repo> pull` with cwd `/` → no decision. After `branch.feature/x.rebase=merges`: `git pull` → deny) | R21, E29 | unit | tests/test_hooks.py |
+| **A2 changed:** `GuardBash.test_rebase_and_sdlc_tidy_are_denied` (deny for every sdlc agent; the list is unchanged from A1: `git rebase -i --autosquash main`, `git -C /x rebase main`, `git -c a=b rebase --continue`, `cd x && git rebase main`, `sdlc-tidy x`, `~/.claude/bin/sdlc-tidy x`, `python3 bin/sdlc-tidy x`, `python3 -I bin/sdlc-tidy x --no-tests`, `cd r && ~/.claude/bin/sdlc-tidy x`, `true \|\| sdlc-tidy x`, `FOO=1 sdlc-tidy x`, `env FOO=1 sdlc-tidy x`, `timeout 600 sdlc-tidy x`, `nohup sdlc-tidy x`, `time sdlc-tidy x`, `exec sdlc-tidy x`, `xargs sdlc-tidy x`, `echo x \| xargs sdlc-tidy`, `command sdlc-tidy x`, `bash -c "sdlc-tidy x"`, `sh -lc 'cd r && sdlc-tidy x'`, `bash -o pipefail -c 'sdlc-tidy x'`, `env python3 ~/.claude/bin/sdlc-tidy x`, `/usr/bin/python3 bin/sdlc-tidy x`, `eval "sdlc-tidy x"`, `"$HOME/.claude/bin/sdlc-tidy" x`, `timeout 60 git rebase main`, `bash -c "git rebase main"`) | R21, E27 | unit | tests/test_hooks.py |
+| **A2 changed:** `GuardBash.test_only_a_real_show_run_of_sdlc_tidy_passes` (deny for every sdlc agent. Kept from A1: `sdlc-tidy x --sh`, `sdlc-tidy x --test-cmd "echo --show"`, `sdlc-tidy x --test-cmd=--show`, `sdlc-tidy x --show; sdlc-tidy x`, `sdlc-tidy x --show && ~/.claude/bin/sdlc-tidy x --no-tests`, `sdlc-tidy x` + newline + `sdlc-tidy x --show`, `echo $(sdlc-tidy x)`, ``echo `sdlc-tidy x` ``, `echo "$(sdlc-tidy x)"`, `sdlc-tidy x --show $(sdlc-tidy x)`, `sdlc-tidy x --show 'unterminated`, `echo 'git rebase`, `sdlc-tidy -- --show`, `sdlc-tidy x -- --show`. A2 adds these show forms, allowed under A1 and now denied: `"$HOME/.claude/bin/sdlc-tidy" x --show`, `python3 -I bin/sdlc-tidy x --show --base main`, `cd r && ~/.claude/bin/sdlc-tidy x --show --allow-mixed`, `~/.claude/bin/sdlc-tidy x --show \| head -40`, `sdlc-tidy x --show --test-cmd "npm test"`, `sdlc-tidy x --show --test-cmd "a\|b"`, `timeout 600 sdlc-tidy x --show`, `bash -c "sdlc-tidy x --show"`, `env python3 ~/.claude/bin/sdlc-tidy x --show`) | R21, E28 | unit | tests/test_hooks.py |
+| **A2 changed:** `GuardBash.test_sdlc_tidy_show_passes` (no decision for every sdlc agent, exactly: `sdlc-tidy x --show`, `sdlc-tidy --show x`, `~/.claude/bin/sdlc-tidy x --show`, `~/.claude/bin/sdlc-tidy x --show --base main`, `bin/sdlc-tidy x --show --allow-mixed --base origin/main`, `/home/u/.claude/bin/sdlc-tidy tidy-history --show`) | R21 | unit | tests/test_hooks.py |
+| **A2 changed, renamed** from `test_mentioning_rebase_or_sdlc_tidy_passes`: `GuardBash.test_read_only_uses_pass` (no decision for every sdlc agent. Read-only uses: `cat bin/sdlc-tidy`, `cat bin/sdlc-tidy \| head`, `ls ~/.claude/bin/sdlc-tidy`, `grep -rn sdlc-tidy README.md`, `grep -rn rebase README.md`, `grep -n rebase PIPELINE.md`, `git log -p bin/sdlc-tidy`, `git diff main -- bin/sdlc-tidy`, `git log --grep rebase`, `git show HEAD:bin/sdlc-tidy \| head -50`, `git grep -n rebase -- hooks/`, `git blame bin/sdlc-tidy`, `cd /x && git log --oneline --grep sdlc-tidy`, `echo git rebase`, `echo 'sdlc-tidy x'`, `printf '%s\n' 'git rebase main'`, `wc -l bin/sdlc-tidy; head -5 bin/sdlc-tidy`, `test -x bin/sdlc-tidy && echo ok`, `git log --oneline --grep pull`. No trigger: `python3 -m unittest discover -s tests`, `git status`, `git commit -m "Fix the parser"`, `echo 'unterminated`, `git stash push -m wip`, `npm test`, `gh pr view 3`) | R21 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_mentions_outside_read_only_uses_are_denied` (deny for every sdlc agent; the over-blocking cases, allowed under A1: `git commit -m "Guard: deny git rebase for sdlc agents"`, `git commit -m "sdlc-tidy: refuse a slug that starts with -"`, the heredoc commit `git commit -F - <<'EOF'` + newline + `sdlc-tidy: fold fixups into their stage commits` + newline + `sdlc-tidy x` + newline + `git rebase main` + newline + `EOF`, `cat <<-EOF > notes.txt` + newline + tab + `sdlc-tidy x` + newline + tab + `EOF` + newline + `git status`, `VAR=/path/bin/sdlc-tidy`, `p="bin/sdlc-tidy"`, `# sdlc-tidy x`, `git stash push -m "wip: rebase later"`, `git config rebase.autoSquash true`) | R21, E27 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_former_parser_bypasses_are_denied` (deny for every sdlc agent: `diff <(git rebase main) x`, `git 2>/dev/null rebase main`, `git &>/dev/null rebase main`, `bash <<EOF` + newline + `git rebase main` + newline + `EOF`, `G=git; $G rebase main`, `/usr/lib/git-core/git-rebase main`, `rg --pre 'git rebase main' x .`, `g?t rebase main`, `/usr/bin/gi[t] rebase main`, `{git,} rebase main`, `$'git' rebase main`, `git re''base main`, `git re\base main`, `git -c alias.r=rebase r`, `git -c alias.r='!git rebase main' r`, `echo rebase \| xargs git`) | R21, E27 | unit | tests/test_hooks.py |
+| **A2 changed, renamed** from `test_pull_that_rebases_is_denied`: `GuardBash.test_every_git_pull_is_denied` (deny for every sdlc agent. Kept from A1: `git pull --rebase`, `git pull -r`, `git pull --rebase=interactive`, `git pull --rebase=merges origin main`, `git -c pull.rebase=true pull`, `git -c pull.rebase pull`, `git -c branch.feature/x.rebase=true pull`, `git pull --no-rebase --rebase`. A2 adds: `git pull`, `git pull --ff-only`, `git pull --no-rebase`, `git pull --rebase=false`, `git -c pull.rebase=false pull`, `git 2>/dev/null pull`, `/usr/lib/git-core/git-pull`, `cd x && git pull origin main`, `git -C /x pull`) | R21, E29 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_read_only_forms_with_forbidden_characters_are_denied` (deny for every sdlc agent: `cat bin/sdlc-tidy > /tmp/copy`, `rg rebase README.md`, `less bin/sdlc-tidy`, `grep -E "rebase\|fixup" README.md`, `git grep -O'sh -c x' rebase`, `find . -name sdlc-tidy`, `sed -n 1p bin/sdlc-tidy`, `python3 -m py_compile bin/sdlc-tidy`, `grep rebase README.md &`) | R21, E27 | unit | tests/test_hooks.py |
+| **A2 removed:** `GuardBash.test_pull_follows_the_repository_config` (no config is read any more; every pull is denied) | (R21) | unit | tests/test_hooks.py |
 | `GuardBash.test_main_session_may_tidy` (agent "" and "Explore", `~/.claude/bin/sdlc-tidy x`) | R21 | unit | tests/test_hooks.py |
 | `Install.test_links_bin_scripts` (`bash install.sh` with `CLAUDE_CONFIG_DIR` and `HOME` set to a temp folder: `bin/sdlc-tidy` and `bin/sdlc-runs` are symlinks resolving to the repo files; a second run prints `ok       bin/sdlc-tidy`) | R22 | integration | tests/test_install.py |
 | `Docs.test_pipeline_has_the_tidy_step` (PIPELINE.md's feature-pipeline section contains `~/.claude/bin/sdlc-tidy <feature-slug> --show` and `~/.claude/bin/sdlc-tidy <feature-slug>`; the bug-pipeline section contains `the tidy as in feature step 8`) | R23 | unit | tests/test_tidy.py |
@@ -1034,6 +855,52 @@ I7. README.md: the guard bullet as in "README.md (R24)" (A1 sentence). Verify: `
     passes.
 I8. Full run: `python3 -m unittest discover -s tests -v` passes.
 
+## Amendment 2 (strict guard, ref fixes)
+Starting point: branch `feature/tidy-history` at 7896132 (spec Amendment 1 at 3d36688). The re-review found that the
+A1 word parser still leaks. Examples: process substitution, numbered and `&>` redirections, heredoc-to-shell, `$G`,
+the `git-rebase` binary, `rg --pre`, variables, globs, brace expansion and `$'...'`; and a wrong `git pull`
+precedence. A mini bash parser cannot be complete, so the user replaced it with the strict word rule in R21. /code-review
+#4 (a branch named like a path) is fixed by R28, and an empty `--test-cmd` by R7. The test writer touches only
+tests/test_hooks.py and tests/test_tidy.py; the implementer touches only hooks/guard.py, bin/sdlc-tidy and README.md.
+They can run in parallel: the spec fixes every decision and printed line.
+
+### Test-writer steps (A2)
+T1. tests/test_hooks.py: replace the rule-4 tests with the A2 GuardBash rows, using exactly the listed commands. Remove
+    `test_pull_follows_the_repository_config`. Rename `test_mentioning_rebase_or_sdlc_tidy_passes` to
+    `test_read_only_uses_pass` and `test_pull_that_rebases_is_denied` to `test_every_git_pull_is_denied`. Keep
+    `test_main_session_may_tidy` and rules 1-3 unchanged. Verify against 7896132 that these fail where the A1 guard
+    allowed them:
+    - the former-bypass row;
+    - the moved show forms;
+    - the over-blocking row;
+    - the plain-pull cases;
+    - the forbidden-character row.
+    The A1 denied cases and the read-only uses should still pass.
+T2. tests/test_tidy.py: add `Prechecks.test_empty_test_command_is_refused` and `Summary.test_branch_named_like_a_path`.
+    Apply the A2 changes to `Summary.test_summary_lines` and `Summary.test_push_remote_follows_git_push_order`.
+    Verify against 7896132:
+    - the empty `--test-cmd` case tidies instead of giving M11;
+    - the path-named branch fails with "ambiguous argument" (the `--show` refusal or a lost summary);
+    - the command lines differ.
+T3. Keep every row without an A2 mark unchanged.
+
+### Implementer steps (A2)
+I1. hooks/guard.py: remove the A1 rule-4 code and add the code from "Guard rule (R21, A2)", with `import shlex`, the
+    new deny reason and the docstring. `main()` calls `rule4_violation(command)`. Verify:
+    `python3 -m unittest tests.test_hooks -v` passes.
+I2. bin/sdlc-tidy, R7: refuse with M11 when the `--test-cmd` value is empty after `strip()`, in tidy mode only.
+    Verify: `Prechecks.test_empty_test_command_is_refused` passes.
+I3. bin/sdlc-tidy, R28:
+    - pass `refs/heads/<branch>` and `refs/tags/<tag>` (never short names) to `log`, `rev-list` and `diff`, ending
+      each revision list with `--`, in `Repo.commits`, `graph`, the counts, the raw-only list, the after-view and
+      `check_result`;
+    - print the four command lines as in "Output formats".
+    Verify: `Summary.test_branch_named_like_a_path`, `Summary.test_summary_lines` and
+    `Summary.test_push_remote_follows_git_push_order` pass.
+I4. README.md: the guard bullet (A2 text) and the undo line and example summary with the A2 command lines. Verify:
+    `Docs.test_readme_describes_the_tidy` passes.
+I5. Full run: `python3 -m unittest discover -s tests -v` passes.
+
 ## Acceptance criteria
 - `python3 -m unittest discover -s tests -v` (Python 3.10, git 2.34.1 locally) → all tests pass, including
   tests/test_tidy.py and tests/test_install.py; no test needs network access.
@@ -1099,34 +966,42 @@ I8. Full run: `python3 -m unittest discover -s tests -v` passes.
 - **The default test timeout is 1800 s (30 minutes).** Confirmed at gate 2.
 - **Shortening applies when the raw-only trail has more than 5 commits** (first and last shown, plus a count), and
   only to the raw side.
-- **Agents may run `sdlc-tidy <slug> --show`** (decided at gate 2), so for example the reviewer can preview the
-  fold. Any other run is denied. Because `--show` with any other flag is read-only (R19) and abbreviations are off
-  (R1), the check is a literal `--show` word before any bare `--` (A1: words after `--` do not count).
-- **(A1, changed) The guard reads commands as shell words** with its own small lexer: quotes, `;` `&` `|` `(` `)`,
-  newlines, `$(...)`, backticks, heredocs, comments and redirections. `shlex` alone treats newlines as spaces and has
-  no heredocs. Quoted text, heredoc bodies, comments and assignments are data, so commit messages and this repo's own
-  `sdlc-tidy: ...` subjects pass. Quoted script paths work.
-- **(A1, new) Any word whose basename is `sdlc-tidy` is a run, unless the command is in the read-only list** (`cat`,
-  `less`, `more`, `head`, `tail`, `ls`, `stat`, `file`, `wc`, `grep`, `egrep`, `fgrep`, `rg`, `diff`, `cmp`,
-  `readlink`, `realpath`, `basename`, `dirname`, `echo`, `printf`, `test`, `[`, `chmod`) or is `git` running some other
-  subcommand. This is fail-closed for wrappers (`timeout`, `nohup`, `time`, `exec`, `xargs`, `command`, `env`,
-  interpreters). As a side effect, other commands that merely name the script are denied too, for example
-  `find . -name sdlc-tidy`, `sed -n 1p bin/sdlc-tidy` and `python3 -m py_compile bin/sdlc-tidy`. Agents use the Read
-  tool or a read-only command instead.
-- **(A1, new) Unparseable commands** (an unterminated quote, `$(` or backtick) are denied only if their raw text
-  contains `sdlc-tidy` or `rebase`. Bash would refuse such a command with a syntax error anyway. This keeps unrelated
-  broken commands out of rule 4 and stays closed where the rule applies.
-- **(A1, new) `git pull` is denied when it would rebase:** by flag (`--rebase[=<v>]`, `-r`), by `-c pull.rebase` or
-  `-c branch.<x>.rebase`, or by the repository's `branch.<current>.rebase` / `pull.rebase` (read in the hook's cwd
-  plus `-C`, the way rule 2 reads the branch). `--ff-only` does not exempt a pull that the config makes a rebase (it
-  is denied). A plain `git pull` without rebase config stays allowed. This closes G4: an agent can no longer start a
-  rebase it is not allowed to continue or abort.
-- **(A1, new) Nesting through `sh -c` and `eval` is checked up to 5 levels;** deeper is denied.
-- **(A1, changed) Still not caught**, in line with README's "the guard sees tool calls, not intent":
-  - git aliases (`git -c alias.r=rebase r`, or a user alias);
-  - programs that run commands from their own arguments other than shells and `eval` (`find -exec`, `make`,
-    `python -c`);
-  - a command piped into a shell's stdin (`echo "sdlc-tidy x" | sh`).
+- **(A2, changed) Agents may run only a plain `sdlc-tidy <slug> --show`**, with optional `--base <ref>` and
+  `--allow-mixed`, any path to the script, and nothing else: no launcher, quotes, `$HOME`, pipe, `--`, or other flags.
+  `~/.claude/bin/sdlc-tidy <slug> --show` is the form to use.
+- **(A2, changed) The guard is a strict word rule, not a shell parser.** The user chose this after the re-review
+  showed that a mini bash parser cannot be complete. It replaces every A1 guard assumption (the lexer, the
+  basename-based run detection, the unparseable-command rule, the config-reading pull rule, the nesting limit).
+- **(A2, new) Over-blocking is accepted on purpose.** A commit message, heredoc, comment or assignment that mentions
+  `rebase`, `sdlc-tidy` or `git … pull` is denied for sdlc agents, and so are this repo's own `sdlc-tidy: ...`
+  commit subjects. Until spec 2 makes the agents stop committing, the orchestrator makes such commits. Splitting a
+  read-only command at a `|` or `;` inside quotes also denies it (`grep -E "rebase|fixup" README.md`); two plain
+  greps pass.
+- **(A2, new) The trigger removes `'`, `"` and `\` first**, so `re''base` and `re\base` still match. It is
+  case-sensitive.
+- **(A2, new) The pull trigger is the word `git` followed anywhere later by the word `pull`.** So `git commit -m "Merge
+  pull request"` is denied too, while `git log --grep pull` passes as a read-only use.
+- **(A2, changed) Every `git pull` is denied, and no config is read.** The agents work on the local branch, and the
+  person syncs.
+- **(A2, new) The read-only list is the user's list, minus `less` and `more`, plus `cd` and `pwd`.**
+  - `less` and `more` can run commands (`+!cmd`, `!`) and the agents have no terminal, so they lose nothing.
+  - `cd` and `pwd` run nothing. The agents need `cd` because their cwd is reset between calls.
+  - `rg` is excluded because `--pre` runs a program, and so is `git grep -O`.
+  - The first word must match exactly, with no path, so a script of the agent's own named `./cat` does not count.
+- **(A2, new) The `--show` exception is strict on characters** (`A-Z a-z 0-9 . _ / ~ ^ @ -` and spaces). So a slug or
+  ref with other characters cannot be previewed by an agent. The orchestrator can still do it.
+- **(A2, changed) Still not caught**, because the command never contains the trigger words:
+  - words built at run time (`$'\x72ebase'`, `re{b,}ase`, `${A}base`, `printf … | sh`);
+  - scripts and programs that run a rebase or pull without naming it on the command line (`./do.sh`, `python -c`
+    building the string, a Makefile target);
+  - git aliases and config set up before the session (an existing `alias.r = rebase` used as `git r`, or a
+    `core.pager`, `diff.external` or `PATH` entry pointing at such a script).
+  Setting up an alias in the same command (`git config alias.r rebase`) is denied, because it names the word. The
+  README's "the guard sees tool calls, not intent" still applies.
+- **(A2, new) Fully qualified refs and `--` everywhere (R28)**, including the printed commands (`refs/heads/<branch>`,
+  `refs/tags/<tag>`). These are longer, but they stay copy-pasteable and work for branch names that are also paths.
+- **(A2, new) An empty or whitespace-only `--test-cmd` is a missing test command (M11).** It is never run as
+  `sh -c ""`.
 - **The bug-pipeline slug** is the spec's slug if there is one, else the branch name after its last `/`.
 - **`.sdlc/test-cmd` must be committed or git-ignored.** An untracked one makes the tree dirty (R6). The README says so.
 - **PIPELINE.md and README.md edits are part of the implementation.** In this repo PIPELINE.md is the orchestration
@@ -1144,3 +1019,9 @@ Amendment 1, open (none blocking):
    by rule 1. Should they move to the same word-based reading as rule 4? This would be a separate change, because it
    touches the most important rule.
 6. If T3 shows that git 2.34 does not drop the emptied commit, which trigger should M20's test use instead?
+
+Amendment 2, recorded follow-ups (not requirements of this spec):
+7. A one-word fixup subject that names a ref outside the range (for example `fixup! main`): git falls back to prefix
+   matching, while the script refuses (M15). Keep refusing, or fall back like git?
+8. `git pull -Xtheirs` and other pull strategies are moot now that every `git pull` is denied for sdlc agents.
+Q5 (rules 1 and 2 still match raw text) stays open as a follow-up.
