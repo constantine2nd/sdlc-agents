@@ -16,7 +16,7 @@ made this way.
 flowchart TD
     R([Request]) --> A[sdlc-analyst<br/>draft R# / E# + questions]
     A --> G1{{Gate 1<br/>answers}}
-    G1 --> S[sdlc-spec-writer<br/>docs/specs/&lt;slug&gt;.md]
+    G1 --> S[sdlc-spec-writer<br/>docs/specs/#lt;slug#gt;.md]
     S --> G2{{Gate 2<br/>spec approved}}
     G2 --> T[sdlc-test-writer<br/>tests fail for the right reason]
     G2 --> I[sdlc-implementer<br/>production code only]
