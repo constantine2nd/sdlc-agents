@@ -130,6 +130,12 @@ sdlc-tidy <slug> [--base REF] [--test-cmd CMD | --no-tests] [--timeout SECONDS] 
 `.sdlc/test-cmd` holds the test command on one line (`#` lines and blank lines are skipped). Commit it or git-ignore
 it: an untracked file makes the working tree dirty, and the tidy refuses a dirty tree.
 
+Exit codes: 0 after a tidy, and when there is nothing to tidy (no `fixup!` commits, or the branch is already tidied); 1 when it
+refuses (`sdlc-tidy: refused: <reason>` on stderr, nothing changed); 2 for a usage error (options must be spelled in full);
+130 when interrupted (nothing changed). It also refuses if the tag already exists, the working tree is not clean, a fixup
+matches no single earlier commit, or the branch has merge or `squash!`/`amend!` commits. With `--show`, the test flags are
+checked but never used, and no test runs.
+
 After a tidy it prints:
 
 ```
@@ -194,6 +200,18 @@ design the test suite
 
 - The guard sees tool calls, not intent: an agent could still change a test through a shell command (`sed -i`) instead
   of the Edit tool. The reviewer's check and the person at the gate are the second line.
+- The rule that denies `rebase`, `pull` and `sdlc-tidy` is a word match, not a shell parser, so it can be got around: a
+  word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, a glob
+  that drops a letter, or a file the agent wrote itself and named `sdlc-tidy` (the `--show` exception trusts the name).
+  The reviewer and the person at the gate are the second line here too.
+- Known issue: until the agents stop committing (the next change), a commit whose message mentions pull, rebase or
+  `sdlc-tidy` (for example "Add pull-to-refresh") is denied for an agent, and the orchestrator has to make it.
+- Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
+  branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
+  traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of
+  test files then does not hold); the printed push assumes the remote branch has the same name and is not pinned to the
+  raw commit; the printed `~/.claude/bin/sdlc-tidy` ignores `CLAUDE_CONFIG_DIR`. Details: [docs/specs/tidy-history.md](docs/specs/tidy-history.md),
+  "Known issues".
 - The run log records tokens, not money; prices per model are left to the reader.
 - Isolation is a git worktree, not a sandbox.
 - Built for one person working interactively in Claude Code; gates are answered in the session.
