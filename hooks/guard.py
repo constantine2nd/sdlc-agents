@@ -7,17 +7,24 @@ Rules:
   1. No sdlc agent may push, open or merge a pull request.
   2. No sdlc agent may commit on main or master.
   3. sdlc-implementer may not edit test files or the spec (it reports test disputes instead).
+  4. No sdlc agent may rebase or run sdlc-tidy, except the read-only `sdlc-tidy <slug> --show` (the orchestrator
+     tidies at the final gate).
 
 Test paths: the defaults below, or one regular expression per line in <project>/.sdlc/test-paths (# for comments).
 """
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
 PUSH_OR_PR = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b|\bgh\s+pr\s+(?:create|merge)\b")
 COMMIT = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
+REBASE = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+rebase\b")
+TIDY = re.compile(r"(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*"
+                  r"(?:(?:python3?|bash|sh|env)\s+(?:-\S+\s+)*(?:\w+=\S*\s+)*)?(?:\S*/)?sdlc-tidy\b")
+END_OF_COMMAND = re.compile(r"[;&|`)\n]")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 DEFAULT_TEST_PATHS = [
@@ -46,6 +53,20 @@ def test_patterns(project):
         if lines:
             return [re.compile(l) for l in lines]
     return [re.compile(p) for p in DEFAULT_TEST_PATHS]
+
+
+def tidy_changes_state(command):
+    """True if any sdlc-tidy run in the command is not a read-only --show run."""
+    for m in TIDY.finditer(command):
+        rest = command[m.end():]
+        end = END_OF_COMMAND.search(rest)
+        try:
+            tokens = shlex.split(rest[:end.start()] if end else rest)
+        except ValueError:
+            return True  # can't tell what it runs: deny
+        if "--show" not in tokens:
+            return True
+    return False
 
 
 def current_branch(cwd):
@@ -90,6 +111,9 @@ def main():
             deny(f"{agent} may not push or open/merge a pull request. Stop and report: the person does that at the final gate.")
         if COMMIT.search(command) and current_branch(cwd) in ("main", "master"):
             deny(f"{agent} may not commit on {current_branch(cwd)}. Stop and report: work happens on a feature branch.")
+        if REBASE.search(command) or tidy_changes_state(command):
+            deny(f"{agent} may not rebase or run sdlc-tidy (only `sdlc-tidy <slug> --show` is allowed). Stop and report: "
+                 "the orchestrator tidies the history at the final gate, after the person's OK.")
         return
 
     if tool in EDIT_TOOLS and agent == "sdlc-implementer":
