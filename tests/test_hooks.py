@@ -68,6 +68,47 @@ class GuardBash(unittest.TestCase):
         with GitRepo("feature/x") as repo:
             self.assertIsNone(self.bash("git commit -m x", cwd=repo))
 
+    # Rule 4 (docs/specs/tidy-history.md, R21): no rebase, and no sdlc-tidy run other than a read-only --show run.
+    SDLC_AGENTS = ("sdlc-implementer", "sdlc-reviewer", "sdlc-debugger", "sdlc-doc-writer", "sdlc-test-writer")
+
+    def test_rebase_and_sdlc_tidy_are_denied(self):  # Covers: R21
+        for command in ("git rebase -i --autosquash main", "git -C /x rebase main", "git -c a=b rebase --continue",
+                        "cd x && git rebase main", "sdlc-tidy x", "~/.claude/bin/sdlc-tidy x",
+                        "python3 bin/sdlc-tidy x", "python3 -I bin/sdlc-tidy x --no-tests",
+                        "cd r && ~/.claude/bin/sdlc-tidy x", "true || sdlc-tidy x", "FOO=1 sdlc-tidy x",
+                        "env FOO=1 sdlc-tidy x"):
+            for agent in self.SDLC_AGENTS:
+                self.assertEqual(self.bash(command, agent), "deny", f"{agent}: {command}")
+
+    def test_only_a_real_show_run_of_sdlc_tidy_passes(self):  # Covers: R21
+        for command in ("sdlc-tidy x --sh", 'sdlc-tidy x --test-cmd "echo --show"', "sdlc-tidy x --test-cmd=--show",
+                        "sdlc-tidy x --show; sdlc-tidy x", "sdlc-tidy x --show && ~/.claude/bin/sdlc-tidy x --no-tests",
+                        "sdlc-tidy x\nsdlc-tidy x --show", "echo $(sdlc-tidy x)", "echo `sdlc-tidy x`",
+                        "sdlc-tidy x --show $(sdlc-tidy x)", 'sdlc-tidy x --show --test-cmd "a|b"',
+                        "sdlc-tidy x --show 'unterminated"):
+            for agent in self.SDLC_AGENTS:
+                self.assertEqual(self.bash(command, agent), "deny", f"{agent}: {command!r}")
+
+    def test_sdlc_tidy_show_passes(self):  # Covers: R21
+        for command in ("sdlc-tidy x --show", "sdlc-tidy --show x", "~/.claude/bin/sdlc-tidy x --show",
+                        "python3 -I bin/sdlc-tidy x --show --base main",
+                        "cd r && ~/.claude/bin/sdlc-tidy x --show --allow-mixed",
+                        "~/.claude/bin/sdlc-tidy x --show | head -40", 'sdlc-tidy x --show --test-cmd "npm test"'):
+            for agent in self.SDLC_AGENTS:
+                self.assertIsNone(self.bash(command, agent), f"{agent}: {command}")
+
+    def test_mentioning_rebase_or_sdlc_tidy_passes(self):  # Covers: R21
+        for command in ("cat bin/sdlc-tidy", "ls ~/.claude/bin/sdlc-tidy", "grep -rn sdlc-tidy README.md",
+                        "git log -p bin/sdlc-tidy", "git diff main -- bin/sdlc-tidy", "grep -n rebase PIPELINE.md",
+                        "git pull --rebase", "git config rebase.autoSquash true",
+                        "python3 -m unittest discover -s tests"):
+            self.assertIsNone(self.bash(command), command)
+
+    def test_main_session_may_tidy(self):  # Covers: R21
+        for agent in ("", "Explore"):
+            self.assertIsNone(self.bash("~/.claude/bin/sdlc-tidy x", agent=agent), agent)
+            self.assertIsNone(self.bash("git rebase -i --autosquash main", agent=agent), agent)
+
 
 class GuardEdits(unittest.TestCase):
     project = "/work/app"
