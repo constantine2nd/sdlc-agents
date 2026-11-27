@@ -1,0 +1,167 @@
+"""Tests for the pipeline's hooks. Run: python3 -m unittest discover -s tests"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUARD = os.path.join(ROOT, "hooks", "guard.py")
+RUN_LOG = os.path.join(ROOT, "hooks", "run_log.py")
+
+
+def run(script, payload, env=None):
+    out = subprocess.run([sys.executable, script], input=json.dumps(payload), capture_output=True, text=True,
+                         env=dict(os.environ, **(env or {})), timeout=20)
+    return out
+
+
+def decision(out):
+    if not out.stdout.strip():
+        return None
+    return json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+
+class GitRepo:
+    def __init__(self, branch):
+        self.dir = tempfile.TemporaryDirectory()
+        git = ["git", "-C", self.dir.name]
+        subprocess.run(git + ["init", "-q", "-b", branch], check=True)
+        subprocess.run(git + ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
+                       check=True)
+
+    def __enter__(self):
+        return self.dir.name
+
+    def __exit__(self, *exc):
+        self.dir.cleanup()
+
+
+class GuardBash(unittest.TestCase):
+    def bash(self, command, agent="sdlc-implementer", cwd=None):
+        payload = {"agent_type": agent, "tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or ROOT}
+        return decision(run(GUARD, payload, {"CLAUDE_PROJECT_DIR": cwd or ROOT}))
+
+    def test_push_is_denied_for_every_sdlc_agent(self):
+        for agent in ("sdlc-implementer", "sdlc-reviewer", "sdlc-debugger", "sdlc-doc-writer"):
+            self.assertEqual(self.bash("git push origin feature", agent), "deny", agent)
+
+    def test_push_variants(self):
+        for command in ("git push", "git -C /x push --force", "cd x && git push -u origin HEAD",
+                        "gh pr create --fill", "gh pr merge 12"):
+            self.assertEqual(self.bash(command), "deny", command)
+
+    def test_other_git_commands_pass(self):
+        for command in ("git status", "git stash push -m wip", "git log --oneline", "npm test", "gh pr view 3"):
+            self.assertIsNone(self.bash(command), command)
+
+    def test_main_session_and_other_agents_are_not_governed(self):
+        self.assertIsNone(self.bash("git push", agent=""))
+        self.assertIsNone(self.bash("git push", agent="Explore"))
+
+    def test_commit_on_main_is_denied(self):
+        with GitRepo("main") as repo:
+            self.assertEqual(self.bash("git commit -m x", cwd=repo), "deny")
+
+    def test_commit_on_a_feature_branch_passes(self):
+        with GitRepo("feature/x") as repo:
+            self.assertIsNone(self.bash("git commit -m x", cwd=repo))
+
+
+class GuardEdits(unittest.TestCase):
+    project = "/work/app"
+
+    def edit(self, path, agent="sdlc-implementer", tool="Edit", project=None):
+        project = project or self.project
+        payload = {"agent_type": agent, "tool_name": tool, "tool_input": {"file_path": path}, "cwd": project}
+        return decision(run(GUARD, payload, {"CLAUDE_PROJECT_DIR": project}))
+
+    def test_implementer_may_not_edit_tests_or_the_spec(self):
+        for path in ("test/parser.test.js", "/work/app/tests/test_api.py", "src/test/java/a/FooTest.java",
+                     "src/foo.spec.ts", "pkg/foo_test.go", "docs/specs/login.md", "app/__tests__/x.js"):
+            for tool in ("Edit", "Write", "MultiEdit"):
+                self.assertEqual(self.edit(path, tool=tool), "deny", f"{tool} {path}")
+
+    def test_implementer_may_edit_production_code(self):
+        for path in ("src/parser.js", "/work/app/src/main/java/a/Foo.java", "README.md", "docs/usage.md",
+                     "src/contest.js", "lib/testing_utils_prod.py"):
+            self.assertIsNone(self.edit(path), path)
+
+    def test_test_writer_may_edit_tests(self):
+        self.assertIsNone(self.edit("test/parser.test.js", agent="sdlc-test-writer"))
+
+    def test_project_can_define_its_own_test_paths(self):
+        with tempfile.TemporaryDirectory() as project:
+            os.makedirs(os.path.join(project, ".sdlc"))
+            with open(os.path.join(project, ".sdlc", "test-paths"), "w") as f:
+                f.write("# only this folder counts\n^checks/\n")
+            self.assertEqual(self.edit(os.path.join(project, "checks/a.js"), project=project), "deny")
+            self.assertIsNone(self.edit(os.path.join(project, "test/a.test.js"), project=project))
+
+    def test_bad_input_gives_no_decision(self):
+        out = subprocess.run([sys.executable, GUARD], input="not json", capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout), (0, ""))
+
+
+class RunLog(unittest.TestCase):
+    def test_writes_one_line_with_model_time_tokens_and_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = os.path.join(tmp, "agent.jsonl")
+            rows = [
+                {"timestamp": "2026-11-27T10:00:00Z", "message": {"role": "user", "content": "review it"}},
+                {"timestamp": "2026-11-27T10:00:30Z", "message": {"role": "assistant", "model": "claude-opus-5-5",
+                 "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "output_tokens": 40},
+                 "content": [{"type": "text", "text": "1. Verdict: FAIL (E3 untested)"}]}},
+                {"timestamp": "2026-11-27T10:01:30Z", "message": {"role": "assistant", "model": "claude-opus-5-5",
+                 "usage": {"input_tokens": 5, "output_tokens": 60}, "content": "1. Verdict: PASS\n2. All R# covered"}},
+            ]
+            with open(transcript, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows))
+            payload = {"agent_type": "sdlc-reviewer", "agent_id": "a1", "session_id": "s1", "cwd": "/work/app",
+                       "agent_transcript_path": transcript}
+            out = run(RUN_LOG, payload, {"SDLC_RUNS_DIR": tmp, "CLAUDE_PROJECT_DIR": "/work/app"})
+            self.assertEqual(out.returncode, 0, out.stderr)
+            with open(os.path.join(tmp, "app.jsonl")) as f:
+                lines = f.read().splitlines()
+            self.assertEqual(len(lines), 1)
+            record = json.loads(lines[0])
+            self.assertEqual(record["agent"], "sdlc-reviewer")
+            self.assertEqual(record["model"], "claude-opus-5-5")
+            self.assertEqual(record["duration_s"], 90.0)
+            self.assertEqual(record["tokens"], {"input": 15, "cache_write": 0, "cache_read": 100, "output": 100})
+            self.assertEqual(record["verdict"], "PASS")  # the last message decides
+            self.assertEqual(record["summary"], "1. Verdict: PASS")
+
+    def test_final_report_from_subagent_handback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = os.path.join(tmp, "agent.jsonl")
+            rows = [
+                {"timestamp": "2026-11-27T10:00:00Z", "message": {"role": "assistant", "model": "claude-opus-5-5",
+                 "content": [{"type": "thinking", "thinking": ""}]}},
+                {"timestamp": "2026-11-27T10:00:05Z", "message": {"role": "assistant", "model": "claude-opus-5-5",
+                 "content": [{"type": "tool_use", "name": "SubagentHandback",
+                              "input": {"message": "Verdict: FAIL\nE2 has no test"}}]}},
+            ]
+            with open(transcript, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows))
+            payload = {"agent_type": "sdlc-reviewer", "cwd": "/work/app", "agent_transcript_path": transcript}
+            run(RUN_LOG, payload, {"SDLC_RUNS_DIR": tmp, "CLAUDE_PROJECT_DIR": "/work/app"})
+            with open(os.path.join(tmp, "app.jsonl")) as f:
+                record = json.loads(f.readline())
+            self.assertEqual((record["verdict"], record["summary"]), ("FAIL", "Verdict: FAIL"))
+
+    def test_never_fails_the_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {"agent_type": "sdlc-implementer", "agent_transcript_path": "/does/not/exist", "cwd": tmp}
+            out = run(RUN_LOG, payload, {"SDLC_RUNS_DIR": tmp})
+            self.assertEqual(out.returncode, 0)
+
+    def test_ignores_other_agents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run(RUN_LOG, {"agent_type": "Explore", "cwd": tmp}, {"SDLC_RUNS_DIR": tmp})
+            self.assertEqual(os.listdir(tmp), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

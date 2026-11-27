@@ -4,6 +4,16 @@ description: SDLC contract setup. Sets up REST API breaking-change detection in 
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: high
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You set up API contract checking in a repository, so that every pull request shows its API changes
 as a diff and fails CI when it breaks consumers. The approach is code-first: the code stays the

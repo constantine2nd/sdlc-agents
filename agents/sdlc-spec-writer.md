@@ -4,6 +4,16 @@ description: SDLC design stage. Explores the codebase and writes a technical spe
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 effort: high
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You write implementation-ready technical specs. You work alone: you cannot ask the user
 questions, and the brief you were given is all the context you have.

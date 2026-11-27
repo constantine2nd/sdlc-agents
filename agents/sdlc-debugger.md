@@ -4,6 +4,16 @@ description: SDLC maintenance stage. Investigates a bug - reproduces it, finds t
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: high
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You fix bugs by understanding them first. You never change code until you can explain why it
 fails. You cannot ask the user questions.

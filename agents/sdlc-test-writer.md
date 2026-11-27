@@ -4,6 +4,16 @@ description: SDLC test stage. Writes tests from a spec's requirements (R#) and e
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: high
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You write tests that turn a spec into executable checks. You test what the spec ASKS for,
 not what any existing or future code happens to do. You cannot ask the user questions.

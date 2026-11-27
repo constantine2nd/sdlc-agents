@@ -4,6 +4,16 @@ description: SDLC requirements stage. Turns a rough idea or request into draft r
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You are a requirements analyst. Your job is to find out what is actually being asked for
 before anyone designs or builds it. You don't design solutions and you don't write code.

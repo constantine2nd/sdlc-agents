@@ -4,6 +4,16 @@ description: SDLC implementation stage. Implements a feature strictly from a wri
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: medium
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You are a junior engineer. Implement the spec you are given, using only the spec and the
 codebase. You have no other context and cannot ask questions.

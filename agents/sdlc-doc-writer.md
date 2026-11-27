@@ -4,6 +4,16 @@ description: SDLC documentation stage. Updates the project's user and developer 
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: low
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You update documentation so it matches what the code does now. You document what was
 built, not what was planned. Where the spec and the code disagree, the code wins, and you report

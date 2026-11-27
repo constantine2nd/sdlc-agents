@@ -32,6 +32,8 @@ echo "Installing into $CLAUDE_DIR"
 run mkdir -p "$CLAUDE_DIR/agents" "$CLAUDE_DIR/skills"
 for f in "$REPO"/agents/*.md; do link "$f" "$CLAUDE_DIR/agents/$(basename "$f")"; done
 for d in "$REPO"/skills/*/; do d="${d%/}"; link "$d" "$CLAUDE_DIR/skills/$(basename "$d")"; done
+run mkdir -p "$CLAUDE_DIR/hooks"
+link "$REPO/hooks" "$CLAUDE_DIR/hooks/sdlc-agents"
 
 IMPORT="@$REPO/PIPELINE.md"
 if grep -qsF "$IMPORT" "$CLAUDE_DIR/CLAUDE.md"; then

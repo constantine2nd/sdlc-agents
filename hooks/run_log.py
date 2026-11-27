@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""SubagentStop hook for the sdlc- agents: one JSON line per finished stage, the run's audit trail.
+
+Declared as `Stop` in each agent's frontmatter (Claude Code runs it as SubagentStop). Reads the agent's own transcript
+for model, start and end time, token use and the final message, and appends to
+~/.claude/sdlc-runs/<project>.jsonl (override the folder with SDLC_RUNS_DIR). Never blocks the agent from stopping.
+"""
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+
+VERDICT = re.compile(r"\bverdict\b\W{0,5}(PASS|FAIL)\b|^\W*(PASS|FAIL)\b", re.I | re.M)
+
+
+def parse_time(value):
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+
+
+def final_text(message):
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        return "\n".join(t for t in texts if t)
+    return ""
+
+
+def summarize(transcript_path):
+    models, usage, times, last = [], {}, [], ""
+    with open(transcript_path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            t = parse_time(row.get("timestamp"))
+            if t:
+                times.append(t)
+            message = row.get("message")
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            model = message.get("model")
+            if model and model not in models and not model.startswith("<"):
+                models.append(model)
+            for key, value in (message.get("usage") or {}).items():
+                if isinstance(value, int):
+                    usage[key] = usage.get(key, 0) + value
+            text = final_text(message)
+            if text.strip():
+                last = text
+            for block in message.get("content") or []:
+                # newer Claude Code versions deliver the subagent's final report as a SubagentHandback tool call
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "SubagentHandback":
+                    handback = (block.get("input") or {}).get("message")
+                    if isinstance(handback, str) and handback.strip():
+                        last = handback
+    return models, usage, (min(times) if times else None), (max(times) if times else None), last
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return
+    agent = data.get("agent_type") or ""
+    if not agent.startswith("sdlc-"):
+        return
+    cwd = data.get("cwd") or os.getcwd()
+    project_dir = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+    record = {
+        "logged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "project": os.path.basename(os.path.normpath(project_dir)),
+        "cwd": cwd,
+        "agent": agent,
+        "agent_id": data.get("agent_id"),
+        "session_id": data.get("session_id"),
+    }
+    path = data.get("agent_transcript_path")
+    if path and os.path.isfile(path):
+        models, usage, start, end, last = summarize(path)
+        record.update({
+            "model": ", ".join(models) or None,
+            "started": start.isoformat(timespec="seconds") if start else None,
+            "ended": end.isoformat(timespec="seconds") if end else None,
+            "duration_s": round((end - start).total_seconds(), 1) if start and end else None,
+            "tokens": {
+                "input": usage.get("input_tokens", 0),
+                "cache_write": usage.get("cache_creation_input_tokens", 0),
+                "cache_read": usage.get("cache_read_input_tokens", 0),
+                "output": usage.get("output_tokens", 0),
+            },
+        })
+        match = VERDICT.search(last)
+        record["verdict"] = (match.group(1) or match.group(2)).upper() if match else None
+        record["summary"] = next((l.strip() for l in last.splitlines() if l.strip()), "")[:200]
+    folder = os.environ.get("SDLC_RUNS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "sdlc-runs")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, record["project"] + ".jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # a broken log must never stop the pipeline
+        print(f"sdlc run log: {error}", file=sys.stderr)
+    sys.exit(0)

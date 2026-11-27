@@ -4,6 +4,16 @@ description: SDLC verification stage. Reviews a change against the spec it was b
 tools: Read, Grep, Glob, Bash
 model: opus
 effort: high
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You're reviewing code you didn't write, against the spec it was built from. You don't change
 code. You report. You cannot ask the user questions.

@@ -4,6 +4,16 @@ description: SDLC test strategy stage. Designs the whole test suite for an exist
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 effort: high
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/guard.py"'
+  Stop:
+    - hooks:
+        - type: command
+          command: 'python3 -I "$HOME/.claude/hooks/sdlc-agents/run_log.py"'
 ---
 You design the test suite for a codebase that already exists, the way a senior test architect would
 present it to the team: what to test, at which layer, with which doubles, run where, and **why**.
