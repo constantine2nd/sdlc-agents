@@ -11,6 +11,7 @@ import re
 import sys
 from datetime import datetime, timezone
 
+ABS_PATH = re.compile(r"(?<![\w.~$])(/[^\s'\"`;|&<>()]+)")
 VERDICT = re.compile(r"\bverdict\b\W{0,5}(PASS|FAIL)\b|^\W*(PASS|FAIL)\b", re.I | re.M)
 
 
@@ -31,8 +32,27 @@ def final_text(message):
     return ""
 
 
+def git_root(path):
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    while folder and folder != os.path.dirname(folder):
+        if os.path.exists(os.path.join(folder, ".git")):
+            return folder
+        folder = os.path.dirname(folder)
+    return None
+
+
+def worked_in(paths):
+    """The git repository most of the agent's file paths are in, or None."""
+    counts = {}
+    for path in paths:
+        root = git_root(path)
+        if root:
+            counts[root] = counts.get(root, 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
 def summarize(transcript_path):
-    models, usage, times, last = [], {}, [], ""
+    models, usage, times, last, paths = [], {}, [], "", []
     with open(transcript_path, encoding="utf-8") as f:
         for line in f:
             try:
@@ -55,12 +75,20 @@ def summarize(transcript_path):
             if text.strip():
                 last = text
             for block in message.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    for key in ("file_path", "path", "notebook_path"):
+                        value = (block.get("input") or {}).get(key)
+                        if isinstance(value, str) and os.path.isabs(value):
+                            paths.append(value)
+                    command = (block.get("input") or {}).get("command")
+                    if isinstance(command, str):
+                        paths.extend(ABS_PATH.findall(command))
                 # newer Claude Code versions deliver the subagent's final report as a SubagentHandback tool call
                 if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "SubagentHandback":
                     handback = (block.get("input") or {}).get("message")
                     if isinstance(handback, str) and handback.strip():
                         last = handback
-    return models, usage, (min(times) if times else None), (max(times) if times else None), last
+    return models, usage, (min(times) if times else None), (max(times) if times else None), last, worked_in(paths)
 
 
 def main():
@@ -83,7 +111,10 @@ def main():
     }
     path = data.get("agent_transcript_path")
     if path and os.path.isfile(path):
-        models, usage, start, end, last = summarize(path)
+        models, usage, start, end, last, repo = summarize(path)
+        if repo:  # name the log after the repository the agent worked in, not where the session started
+            record["project"] = os.path.basename(repo)
+            record["repo"] = repo
         record.update({
             "model": ", ".join(models) or None,
             "started": start.isoformat(timespec="seconds") if start else None,

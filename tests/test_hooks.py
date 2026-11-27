@@ -151,6 +151,22 @@ class RunLog(unittest.TestCase):
                 record = json.loads(f.readline())
             self.assertEqual((record["verdict"], record["summary"]), ("FAIL", "Verdict: FAIL"))
 
+    def test_project_is_the_repository_the_agent_worked_in(self):
+        with tempfile.TemporaryDirectory() as tmp, GitRepo("feature/x") as repo:
+            transcript = os.path.join(tmp, "agent.jsonl")
+            rows = [{"timestamp": "2026-11-27T10:00:00Z", "message": {"role": "assistant", "model": "m", "content": [
+                {"type": "tool_use", "name": "Read", "input": {"file_path": os.path.join(repo, "README.md")}},
+                {"type": "tool_use", "name": "Grep", "input": {"path": repo}},
+                {"type": "tool_use", "name": "Bash", "input": {"command": f"cd {repo} && grep -rn x src/ | head"}},
+                {"type": "tool_use", "name": "Bash", "input": {"command": "ls /tmp"}}]}}]
+            with open(transcript, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows))
+            payload = {"agent_type": "sdlc-analyst", "cwd": "/somewhere/else", "agent_transcript_path": transcript}
+            run(RUN_LOG, payload, {"SDLC_RUNS_DIR": tmp, "CLAUDE_PROJECT_DIR": "/somewhere/else"})
+            name = os.path.basename(repo)
+            with open(os.path.join(tmp, name + ".jsonl")) as f:
+                self.assertEqual(json.loads(f.readline())["repo"], repo)
+
     def test_never_fails_the_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = {"agent_type": "sdlc-implementer", "agent_transcript_path": "/does/not/exist", "cwd": tmp}
