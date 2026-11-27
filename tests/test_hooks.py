@@ -68,98 +68,101 @@ class GuardBash(unittest.TestCase):
         with GitRepo("feature/x") as repo:
             self.assertIsNone(self.bash("git commit -m x", cwd=repo))
 
-    # Rule 4 (docs/specs/tidy-history.md, R21 as of Amendment 1): no rebase (git rebase, or a git pull that rebases),
-    # and no sdlc-tidy run other than a genuine --show run. Commands are read as shell words.
+    # Rule 4 (docs/specs/tidy-history.md, R21 as of Amendment 2): a strict word rule. A command that mentions rebase,
+    # sdlc-tidy or git ... pull is denied unless it is a plain read-only use or a plain `sdlc-tidy <slug> --show` run.
     SDLC_AGENTS = ("sdlc-implementer", "sdlc-reviewer", "sdlc-debugger", "sdlc-doc-writer", "sdlc-test-writer")
-    NO_GLOBAL_CONFIG = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def assertDenied(self, commands, cwd=None):
+        for command in commands:
+            for agent in self.SDLC_AGENTS:
+                self.assertEqual(self.bash(command, agent, cwd=cwd), "deny", f"{agent}: {command!r}")
+
+    def assertNoDecision(self, commands, cwd=None):
+        for command in commands:
+            for agent in self.SDLC_AGENTS:
+                self.assertIsNone(self.bash(command, agent, cwd=cwd), f"{agent}: {command!r}")
 
     def test_rebase_and_sdlc_tidy_are_denied(self):  # Covers: R21, E27
-        for command in ("git rebase -i --autosquash main", "git -C /x rebase main", "git -c a=b rebase --continue",
-                        "cd x && git rebase main", "sdlc-tidy x", "~/.claude/bin/sdlc-tidy x",
-                        "python3 bin/sdlc-tidy x", "python3 -I bin/sdlc-tidy x --no-tests",
-                        "cd r && ~/.claude/bin/sdlc-tidy x", "true || sdlc-tidy x", "FOO=1 sdlc-tidy x",
-                        "env FOO=1 sdlc-tidy x",
-                        # A1: wrappers, interpreters, sh -c, eval, quoted paths
-                        "timeout 600 sdlc-tidy x", "nohup sdlc-tidy x", "time sdlc-tidy x", "exec sdlc-tidy x",
-                        "xargs sdlc-tidy x", "echo x | xargs sdlc-tidy", "command sdlc-tidy x", 'bash -c "sdlc-tidy x"',
-                        "sh -lc 'cd r && sdlc-tidy x'", "bash -o pipefail -c 'sdlc-tidy x'",
-                        "env python3 ~/.claude/bin/sdlc-tidy x", "/usr/bin/python3 bin/sdlc-tidy x", 'eval "sdlc-tidy x"',
-                        '"$HOME/.claude/bin/sdlc-tidy" x', "timeout 60 git rebase main", 'bash -c "git rebase main"'):
-            for agent in self.SDLC_AGENTS:
-                self.assertEqual(self.bash(command, agent), "deny", f"{agent}: {command}")
+        self.assertDenied((
+            "git rebase -i --autosquash main", "git -C /x rebase main", "git -c a=b rebase --continue",
+            "cd x && git rebase main", "sdlc-tidy x", "~/.claude/bin/sdlc-tidy x", "python3 bin/sdlc-tidy x",
+            "python3 -I bin/sdlc-tidy x --no-tests", "cd r && ~/.claude/bin/sdlc-tidy x", "true || sdlc-tidy x",
+            "FOO=1 sdlc-tidy x", "env FOO=1 sdlc-tidy x", "timeout 600 sdlc-tidy x", "nohup sdlc-tidy x",
+            "time sdlc-tidy x", "exec sdlc-tidy x", "xargs sdlc-tidy x", "echo x | xargs sdlc-tidy",
+            "command sdlc-tidy x", 'bash -c "sdlc-tidy x"', "sh -lc 'cd r && sdlc-tidy x'",
+            "bash -o pipefail -c 'sdlc-tidy x'", "env python3 ~/.claude/bin/sdlc-tidy x",
+            "/usr/bin/python3 bin/sdlc-tidy x", 'eval "sdlc-tidy x"', '"$HOME/.claude/bin/sdlc-tidy" x',
+            "timeout 60 git rebase main", 'bash -c "git rebase main"'))
 
-    def test_only_a_real_show_run_of_sdlc_tidy_passes(self):  # Covers: R21, E27, E28
-        for command in ("sdlc-tidy x --sh", 'sdlc-tidy x --test-cmd "echo --show"', "sdlc-tidy x --test-cmd=--show",
-                        "sdlc-tidy x --show; sdlc-tidy x", "sdlc-tidy x --show && ~/.claude/bin/sdlc-tidy x --no-tests",
-                        "sdlc-tidy x\nsdlc-tidy x --show", "echo $(sdlc-tidy x)", "echo `sdlc-tidy x`",
-                        'echo "$(sdlc-tidy x)"', "sdlc-tidy x --show $(sdlc-tidy x)", "sdlc-tidy x --show 'unterminated",
-                        "echo 'git rebase",  # unterminated, and mentions the rule's word
-                        # A1 (E28): --show after a bare -- does not count
-                        "sdlc-tidy -- --show", "sdlc-tidy x -- --show"):
-            for agent in self.SDLC_AGENTS:
-                self.assertEqual(self.bash(command, agent), "deny", f"{agent}: {command!r}")
+    def test_only_a_real_show_run_of_sdlc_tidy_passes(self):  # Covers: R21, E28
+        self.assertDenied((
+            "sdlc-tidy x --sh", 'sdlc-tidy x --test-cmd "echo --show"', "sdlc-tidy x --test-cmd=--show",
+            "sdlc-tidy x --show; sdlc-tidy x", "sdlc-tidy x --show && ~/.claude/bin/sdlc-tidy x --no-tests",
+            "sdlc-tidy x\nsdlc-tidy x --show", "echo $(sdlc-tidy x)", "echo `sdlc-tidy x`", 'echo "$(sdlc-tidy x)"',
+            "sdlc-tidy x --show $(sdlc-tidy x)", "sdlc-tidy x --show 'unterminated", "echo 'git rebase",
+            "sdlc-tidy -- --show", "sdlc-tidy x -- --show",
+            # A2: show forms allowed under A1, now denied
+            '"$HOME/.claude/bin/sdlc-tidy" x --show', "python3 -I bin/sdlc-tidy x --show --base main",
+            "cd r && ~/.claude/bin/sdlc-tidy x --show --allow-mixed", "~/.claude/bin/sdlc-tidy x --show | head -40",
+            'sdlc-tidy x --show --test-cmd "npm test"', 'sdlc-tidy x --show --test-cmd "a|b"',
+            "timeout 600 sdlc-tidy x --show", 'bash -c "sdlc-tidy x --show"',
+            "env python3 ~/.claude/bin/sdlc-tidy x --show"))
 
-    def test_sdlc_tidy_show_passes(self):  # Covers: R21, E27
-        for command in ("sdlc-tidy x --show", "sdlc-tidy --show x", "~/.claude/bin/sdlc-tidy x --show",
-                        "python3 -I bin/sdlc-tidy x --show --base main",
-                        "cd r && ~/.claude/bin/sdlc-tidy x --show --allow-mixed",
-                        "~/.claude/bin/sdlc-tidy x --show | head -40", 'sdlc-tidy x --show --test-cmd "npm test"',
-                        # A1
-                        'sdlc-tidy x --show --test-cmd "a|b"', "timeout 600 sdlc-tidy x --show",
-                        'bash -c "sdlc-tidy x --show"', "env python3 ~/.claude/bin/sdlc-tidy x --show",
-                        '"$HOME/.claude/bin/sdlc-tidy" x --show'):
-            for agent in self.SDLC_AGENTS:
-                self.assertIsNone(self.bash(command, agent), f"{agent}: {command}")
+    def test_sdlc_tidy_show_passes(self):  # Covers: R21
+        self.assertNoDecision((
+            "sdlc-tidy x --show", "sdlc-tidy --show x", "~/.claude/bin/sdlc-tidy x --show",
+            "~/.claude/bin/sdlc-tidy x --show --base main", "bin/sdlc-tidy x --show --allow-mixed --base origin/main",
+            "/home/u/.claude/bin/sdlc-tidy tidy-history --show"))
 
-    def test_mentioning_rebase_or_sdlc_tidy_passes(self):  # Covers: R21, E27, E29
-        commands = ("cat bin/sdlc-tidy", "ls ~/.claude/bin/sdlc-tidy", "grep -rn sdlc-tidy README.md",
-                    "git log -p bin/sdlc-tidy", "git diff main -- bin/sdlc-tidy", "grep -n rebase PIPELINE.md",
-                    "git config rebase.autoSquash true", "python3 -m unittest discover -s tests",
-                    # A1: data, not runs
-                    'git commit -m "Guard: deny git rebase for sdlc agents"',
-                    'git commit -m "sdlc-tidy: refuse a slug that starts with -"',
-                    "git commit -F - <<'EOF'\nsdlc-tidy: fold fixups into their stage commits\nsdlc-tidy x\n"
-                    "git rebase main\nEOF",
-                    "cat <<-EOF > notes.txt\n\tsdlc-tidy x\n\tEOF\ngit status",
-                    "VAR=/path/bin/sdlc-tidy", 'p="bin/sdlc-tidy"', "echo git rebase", "git log --grep rebase",
-                    "# sdlc-tidy x", "echo 'sdlc-tidy x'", r"printf '%s\n' 'git rebase main'",
-                    'git stash push -m "wip: rebase later"', "git pull --no-rebase", "git pull --rebase=false",
-                    "echo 'unterminated")
+    def test_read_only_uses_pass(self):  # Covers: R21
         with GitRepo("feature/x") as repo:  # a feature branch, so rule 2 (commit on main) stays out of the way
-            for command in commands:
-                self.assertIsNone(self.bash(command, cwd=repo, env=self.NO_GLOBAL_CONFIG), repr(command))
+            self.assertNoDecision((
+                # read-only uses of a mentioned word
+                "cat bin/sdlc-tidy", "cat bin/sdlc-tidy | head", "ls ~/.claude/bin/sdlc-tidy",
+                "grep -rn sdlc-tidy README.md", "grep -rn rebase README.md", "grep -n rebase PIPELINE.md",
+                "git log -p bin/sdlc-tidy", "git diff main -- bin/sdlc-tidy", "git log --grep rebase",
+                "git show HEAD:bin/sdlc-tidy | head -50", "git grep -n rebase -- hooks/", "git blame bin/sdlc-tidy",
+                "cd /x && git log --oneline --grep sdlc-tidy", "echo git rebase", "echo 'sdlc-tidy x'",
+                r"printf '%s\n' 'git rebase main'", "wc -l bin/sdlc-tidy; head -5 bin/sdlc-tidy",
+                "test -x bin/sdlc-tidy && echo ok", "git log --oneline --grep pull",
+                # no trigger at all
+                "python3 -m unittest discover -s tests", "git status", 'git commit -m "Fix the parser"',
+                "echo 'unterminated", "git stash push -m wip", "npm test", "gh pr view 3"), cwd=repo)
 
-    def test_pull_that_rebases_is_denied(self):  # Covers: R21, E29
-        with GitRepo("feature/x") as repo:
-            for command in ("git pull --rebase", "git pull -r", "git pull --rebase=interactive",
-                            "git pull --rebase=merges origin main", "git -c pull.rebase=true pull",
-                            "git -c pull.rebase pull", "git -c branch.feature/x.rebase=true pull",
-                            "git pull --no-rebase --rebase"):
-                for agent in self.SDLC_AGENTS:
-                    self.assertEqual(self.bash(command, agent, cwd=repo, env=self.NO_GLOBAL_CONFIG), "deny",
-                                     f"{agent}: {command}")
+    def test_mentions_outside_read_only_uses_are_denied(self):  # Covers: R21, E27 (over-blocking is intended)
+        with GitRepo("feature/x") as repo:  # a feature branch, so only rule 4 can deny the commits
+            self.assertDenied((
+                'git commit -m "Guard: deny git rebase for sdlc agents"',
+                'git commit -m "sdlc-tidy: refuse a slug that starts with -"',
+                "git commit -F - <<'EOF'\nsdlc-tidy: fold fixups into their stage commits\nsdlc-tidy x\n"
+                "git rebase main\nEOF",
+                "cat <<-EOF > notes.txt\n\tsdlc-tidy x\n\tEOF\ngit status",
+                "VAR=/path/bin/sdlc-tidy", 'p="bin/sdlc-tidy"', "# sdlc-tidy x", 'git stash push -m "wip: rebase later"',
+                "git config rebase.autoSquash true"), cwd=repo)
 
-    def test_pull_follows_the_repository_config(self):  # Covers: R21, E29
-        with GitRepo("feature/x") as repo:
-            def check(command, expected, cwd=repo):
-                self.assertEqual(self.bash(command, cwd=cwd, env=self.NO_GLOBAL_CONFIG), expected,
-                                 f"{command} (cwd {cwd})")
+    def test_former_parser_bypasses_are_denied(self):  # Covers: R21, E27
+        self.assertDenied((
+            "diff <(git rebase main) x", "git 2>/dev/null rebase main", "git &>/dev/null rebase main",
+            "bash <<EOF\ngit rebase main\nEOF", "G=git; $G rebase main", "/usr/lib/git-core/git-rebase main",
+            "rg --pre 'git rebase main' x .", "g?t rebase main", "/usr/bin/gi[t] rebase main", "{git,} rebase main",
+            "$'git' rebase main", "git re''base main", r"git re\base main", "git -c alias.r=rebase r",
+            "git -c alias.r='!git rebase main' r", "echo rebase | xargs git"))
 
-            def config(key, value):
-                subprocess.run(["git", "-C", repo, "config", key, value], check=True,
-                               env=dict(os.environ, **self.NO_GLOBAL_CONFIG))
+    def test_every_git_pull_is_denied(self):  # Covers: R21, E29
+        self.assertDenied((
+            "git pull --rebase", "git pull -r", "git pull --rebase=interactive", "git pull --rebase=merges origin main",
+            "git -c pull.rebase=true pull", "git -c pull.rebase pull", "git -c branch.feature/x.rebase=true pull",
+            "git pull --no-rebase --rebase",
+            # A2: every pull, whatever its flags or config
+            "git pull", "git pull --ff-only", "git pull --no-rebase", "git pull --rebase=false",
+            "git -c pull.rebase=false pull", "git 2>/dev/null pull", "/usr/lib/git-core/git-pull",
+            "cd x && git pull origin main", "git -C /x pull"))
 
-            check("git pull", None)
-            config("pull.rebase", "true")
-            check("git pull", "deny")
-            check("git pull --ff-only", "deny")
-            check("git pull --no-rebase", None)
-            check("git -c pull.rebase=false pull", None)
-            config("branch.feature/x.rebase", "false")
-            check("git pull", None)
-            check(f"git -C {repo} pull", None, cwd="/")
-            config("branch.feature/x.rebase", "merges")
-            check("git pull", "deny")
+    def test_read_only_forms_with_forbidden_characters_are_denied(self):  # Covers: R21, E27
+        self.assertDenied((
+            "cat bin/sdlc-tidy > /tmp/copy", "rg rebase README.md", "less bin/sdlc-tidy",
+            'grep -E "rebase|fixup" README.md', "git grep -O'sh -c x' rebase", "find . -name sdlc-tidy",
+            "sed -n 1p bin/sdlc-tidy", "python3 -m py_compile bin/sdlc-tidy", "grep rebase README.md &"))
 
     def test_main_session_may_tidy(self):  # Covers: R21
         for agent in ("", "Explore"):

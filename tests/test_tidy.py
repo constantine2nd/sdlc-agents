@@ -474,6 +474,28 @@ class Prechecks(TidyCase):
             before = repo.before()
             self.assertRefused(repo.tidy("x"), "no test command", repo, before)
 
+    def test_empty_test_command_is_refused(self):  # Covers: R7, E31
+        for value in ("", "   "):
+            with self.subTest(test_cmd=value), TidyRepo() as repo:
+                standard(repo)
+                before = repo.before()
+                out = repo.tidy("x", "--test-cmd", value)
+                self.assertRefused(out, "no test command", repo, before)
+                self.assertNotIn(PROGRESS, out.stderr)  # never run as sh -c ""
+        with self.subTest("--show ignores it"), TidyRepo() as repo:
+            standard(repo)
+            before = repo.before()
+            out = repo.tidy("x", "--show", "--test-cmd", "")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+            self.assertEqual(repo.snapshot(), before)
+            self.assertFalse(repo.tag_exists())
+        with self.subTest("a file with only blank and # lines"), \
+                TidyRepo(test_cmd=None, base_files={".sdlc/test-cmd": "\n   \n# later\n\t\n"}) as repo:
+            standard(repo)
+            before = repo.before()
+            self.assertRefused(repo.tidy("x"), "no test command", repo, before)
+
 
 class Plan(TidyCase):
     def test_merge_commit_in_range_is_refused(self):  # Covers: R8, E10
@@ -922,8 +944,9 @@ class Tidy(TidyCase):
             self.assertEqual(repo.sha("refs/tags/v1"), v1)
             self.assertEqual(repo.sha("refs/remotes/upstream/feature/x"), tracking)
             lines = out.stdout.splitlines()
-            self.assertIn("  push (yours):  git push --force-with-lease upstream feature/x", lines)
-            self.assertIn(f"                 git push upstream {TAG}", lines)
+            # The push lines follow R18's format (fully qualified refs since A2).
+            self.assertIn("  push (yours):  git push --force-with-lease upstream refs/heads/feature/x", lines)
+            self.assertIn(f"                 git push upstream refs/tags/{TAG}", lines)
             self.assertIn("  note: upstream/feature/x still has the raw history; the first push above replaces it",
                           lines)
 
@@ -968,11 +991,13 @@ class Summary(TidyCase):
                 f"    {s(new[2])} ← {s(c['C'])} + {s(c['FC'])}  Implement x",
                 f"    {s(new[3])} ← {s(c['D'])}  Document x",
                 "",
-                f"  see it again:  git log --graph --oneline --boundary {base}..feature/x {base}..{TAG}",
+                # A2 (R28): fully qualified refs, and the log command ends with --
+                f"  see it again:  git log --graph --oneline --boundary {base}..refs/heads/feature/x "
+                f"{base}..refs/tags/{TAG} --",
                 "                 sdlc-tidy x --show",
-                f"  undo:          git reset --hard {TAG}",
-                "  push (yours):  git push --force-with-lease origin feature/x",
-                f"                 git push origin {TAG}",
+                f"  undo:          git reset --hard refs/tags/{TAG}",
+                "  push (yours):  git push --force-with-lease origin refs/heads/feature/x",
+                f"                 git push origin refs/tags/{TAG}",
             ])
             self.assertNotIn("note:", out.stdout)
 
@@ -1021,8 +1046,8 @@ class Summary(TidyCase):
                 for key, value in config:
                     repo.git("config", key, value)
                 lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
-                self.assertIn(f"  push (yours):  git push --force-with-lease {remote} feature/x", lines)
-                self.assertIn(f"                 git push {remote} {TAG}", lines)
+                self.assertIn(f"  push (yours):  git push --force-with-lease {remote} refs/heads/feature/x", lines)
+                self.assertIn(f"                 git push {remote} refs/tags/{TAG}", lines)
                 self.assertFalse(any(l.startswith("  note:") for l in lines), lines)
         with self.subTest("the note uses the push remote"), TidyRepo() as repo:
             standard(repo)
@@ -1030,9 +1055,41 @@ class Summary(TidyCase):
             repo.git("config", "branch.feature/x.pushRemote", "mine")
             repo.git("update-ref", "refs/remotes/mine/feature/x", "HEAD")
             lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
-            self.assertIn("  push (yours):  git push --force-with-lease mine feature/x", lines)
-            self.assertIn(f"                 git push mine {TAG}", lines)
+            self.assertIn("  push (yours):  git push --force-with-lease mine refs/heads/feature/x", lines)
+            self.assertIn(f"                 git push mine refs/tags/{TAG}", lines)
             self.assertIn("  note: mine/feature/x still has the raw history; the first push above replaces it", lines)
+
+    def test_branch_named_like_a_path(self):  # Covers: R28, R18, R19, E30
+        with TidyRepo() as repo:
+            standard(repo)
+            repo.git("branch", "-m", "feature/x", "tests")  # "tests" is also the fixture's tests/ folder
+            self.assertTrue(os.path.isdir(os.path.join(repo.dir, "tests")))
+            raw = repo.sha("HEAD")
+            out = repo.tidy("x", "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for tests; nothing changed")
+            self.assertIn(repo.short(raw), "\n".join(graph_lines(out.stdout)))
+            out = self.assertTidied(repo.tidy("x"))
+            self.assertNotIn("ambiguous argument", out.stderr)
+            self.assertNotIn("warning", out.stderr)
+            lines = out.stdout.splitlines()
+            self.assertEqual(lines[0], f"sdlc-tidy: tidied tests; raw history kept as {TAG}")
+            new_tip = repo.sha("refs/heads/tests")
+            self.assertNotEqual(new_tip, raw)
+            graph = "\n".join(graph_lines(out.stdout))
+            self.assertIn(repo.short(new_tip), graph)
+            self.assertIn(repo.short(raw), graph)
+            self.assertIn("  7 commits → 4", lines)
+            self.assertEqual(len(fold_lines(out.stdout, SUMMARY_FOLD_HEADER)), 4)
+            see_again = next(l for l in lines if l.startswith("  see it again:  "))
+            cmd = shlex.split(see_again[len("  see it again:  "):])
+            ran = subprocess.run(cmd, cwd=repo.dir, capture_output=True, text=True, env=ENV, timeout=60)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertNotIn("ambiguous argument", ran.stderr)
+            out = repo.tidy("x", "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.splitlines()[0], f"sdlc-tidy: tests next to {TAG}; nothing changed")
+            self.assertIn(f"  final files identical to {TAG} ✓", out.stdout.splitlines())
 
     def test_summary_failure_after_the_update_is_a_warning(self):  # Covers: R26, E25
         with TidyRepo() as repo:
@@ -1237,7 +1294,7 @@ class Docs(unittest.TestCase):
         for flag in ("--base", "--test-cmd", "--no-tests", "--timeout", "--allow-mixed", "--show"):
             self.assertIn(flag, tidy)
         self.assertIn(".sdlc/test-cmd", tidy)
-        self.assertIn("git reset --hard sdlc/<slug>/raw", tidy)
+        self.assertIn("git reset --hard refs/tags/sdlc/<slug>/raw", tidy)  # A2: fully qualified, as printed
         self.assertIn("bin/", section(text, "## Install"))
 
 
