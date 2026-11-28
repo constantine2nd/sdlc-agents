@@ -1,5 +1,10 @@
 # The orchestrator commits each stage; the agents don't commit
-Status: draft · Author: sdlc-spec-writer · Date: 2026-11-28
+Status: approved at gate 2; Amendment 1 (no work-arounds of a guard denial) · Author: sdlc-spec-writer · Date: 2026-11-28
+
+Amendment 1 adds R25, R26, E24, E25, two test-plan rows and the "Amendment 1" section. It changes R5, one goal, one
+non-goal, the Files table and one acceptance criterion. Changed or new items are marked (A1). The user answered
+Amendment 1's open question 4: R25 is two lines, the second one saying that the Read, Grep or Glob tool is not a
+work-around.
 
 ## Summary
 The pipeline agents stop committing. The orchestrator (the main Claude Code session) commits each stage's work as one
@@ -7,9 +12,11 @@ commit with a fixed subject (`spec: <slug>`, `tests: <slug>`, `feat: <slug>` or 
 every later change from a role as `git commit --fixup=<hash>` of that role's stage commit, so `bin/sdlc-tidy` (spec 1,
 merged) can fold the history at gate 3. A new guard rule denies `git commit` to every sdlc agent except
 sdlc-api-contract. That also closes known issue K1 of docs/specs/tidy-history.md: an agent's commit whose message
-mentioned pull, rebase or sdlc-tidy was denied, and no one was told to make it instead.
+mentioned pull, rebase or sdlc-tidy was denied, and no one was told to make it instead. (A1) Every agent file also
+tells the agent not to work around a guard denial, so a prompt rule backs the hook. Reading with the Read, Grep or
+Glob tool instead of a denied read-only command does not count as a work-around.
 
-This is spec 2 of 2. It changes the guard, four agent files, PIPELINE.md, the README, and the tests. It does not
+This is spec 2 of 2. It changes the guard, the agent files, PIPELINE.md, the README, and the tests. It does not
 change `bin/sdlc-tidy`.
 
 ## Context
@@ -25,6 +32,11 @@ change `bin/sdlc-tidy`.
   rules end at agents/sdlc-debugger.md:26, its step report is at :41-46, its Process at :48-62 and its final report
   at :68-76. Final reports are numbered lists (agents/sdlc-test-writer.md:45-50, agents/sdlc-implementer.md:40-47,
   agents/sdlc-doc-writer.md:47-52).
+- (A1) **Rules sections in all nine agent files**, as of b8f0269. These five have a `## Rules` section:
+  sdlc-test-writer (:27), sdlc-implementer (:27), sdlc-doc-writer (:28), sdlc-test-architect (:29) and
+  sdlc-api-contract (:79). These four have only `## Ground rules (shared by all sdlc- agents)`: sdlc-analyst (:22),
+  sdlc-spec-writer (:21), sdlc-reviewer (:21) and sdlc-debugger (:21). Every one of the nine declares the guard hook in
+  its frontmatter (.github/workflows/test.yml:13-18 checks that).
 - **Guard.** hooks/guard.py lists its rules in the module docstring (hooks/guard.py:6-12). `COMMIT` is the regex
   `\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b` (hooks/guard.py:24). A denial goes through `deny(reason)`
   (hooks/guard.py:36-42). Only agents whose `agent_type` starts with `sdlc-` are governed (hooks/guard.py:149-151). The
@@ -81,14 +93,19 @@ Goals
 - The README describes who commits, the subjects, the new guard rule and its limits, and drops K1.
 - Tests: the guard rule, the agent files, the PIPELINE.md and README phrases, the documented lookup command, and that
   sdlc-tidy folds fixups of the fixed subjects.
+- (A1) Every agent file tells the agent not to rephrase, split or wrap a denied command, and to stop and report the
+  denial instead. It also says that using the Read, Grep or Glob tool instead of a denied read-only command is not a
+  work-around.
 
 Non-goals (do not build these)
 - No change to bin/sdlc-tidy. The M19 hint about plain commits goes to a follow-up branch.
 - No change to rule 4, to rule 1, or to rule 2's behaviour, and no word-based reading for rules 1 and 2 (Q5 of
   tidy-history stays open).
-- No change to the analyst, spec writer, reviewer, test architect or sdlc-api-contract agent files.
+- (A1) No change to the analyst, spec writer, reviewer, test architect or sdlc-api-contract agent files, other than the
+  two R25 lines.
 - No commit helper script, no hook check of commit subjects, and no run-log change.
 - No guard rule for `git add`, `git reset`, `git stash`, `git merge`, `git cherry-pick`, `git revert` or `git am`.
+- (A1) No guard change for Amendment 1: the work-around rule is a prompt rule only.
 - No change to install.sh, .github/workflows/test.yml or docs/specs/tidy-history.md (its K1 stays as the record).
 - No renumbering of the feature-pipeline steps: the tidy stays "step 8", which test_tidy.py checks.
 
@@ -105,7 +122,8 @@ R3. The final report of each of the four agents, and the debugger's step report,
 R4. The debugger's step 8 must be "Hand over", with the exact text in Design. It lists the regression-test files
     (step 4) and the fix files (step 5) as two lists and changes nothing. Step-report item 3 says that steps 1–3, 7 and
     8 change no files.
-R5. agents/sdlc-api-contract.md stays unchanged. It is the only sdlc agent that may commit.
+R5. (A1) agents/sdlc-api-contract.md keeps its commit instructions. Its only change is the two R25 lines. It is the
+    only sdlc agent that may commit.
 
 Guard
 R6. (rule 5) hooks/guard.py must deny a Bash command from an sdlc agent whose `agent_type` is not exactly
@@ -177,6 +195,14 @@ R23. The new and changed tests follow tidy-history R25: no network, no global gi
     git config. `python -m unittest discover -s tests -v` picks them up with no CI change.
 R24. sdlc-tidy must fold fixups made with `git commit --fixup=<hash>` of the fixed-subject stage commits, in both the
     feature and the bug layout, with no change to bin/sdlc-tidy.
+Amendment 1
+R25. (A1) Every agent file in agents/ (all nine) must contain these two lines, each exactly once and each a whole line
+    (not wrapped). GUARD_RULE comes first and GUARD_RULE_READ on the very next line, as the last two bullets of the
+    section given in Design, "Guard work-around rule":
+    - GUARD_RULE: `- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.`
+    - GUARD_RULE_READ: `- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.`
+R26. (A1) README.md's rule-5 limits bullet in "What it does not do yet" must end with the sentence README_A1:
+    `Every agent is also told not to rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the backstops.`
 
 ## Design
 
@@ -184,14 +210,15 @@ R24. sdlc-tidy must fold fixups made with `git commit --fixup=<hash>` of the fix
 | File | Change |
 |---|---|
 | `hooks/guard.py` | `MAY_COMMIT`, rule 5 in `main()` between rules 2 and 4, docstring rule 5. |
-| `agents/sdlc-test-writer.md` | Lines 38-39 → RULE; final report item 6. |
-| `agents/sdlc-implementer.md` | Line 33 → RULE; final report item 8. |
-| `agents/sdlc-doc-writer.md` | Line 40 → RULE; final report item 1 reworded. |
-| `agents/sdlc-debugger.md` | RULE after line 26; step-report item 3; step 8 → Hand over; final report item 9. |
+| `agents/sdlc-test-writer.md` | Lines 38-39 → RULE; final report item 6; (A1) the two R25 lines. |
+| `agents/sdlc-implementer.md` | Line 33 → RULE; final report item 8; (A1) the two R25 lines. |
+| `agents/sdlc-doc-writer.md` | Line 40 → RULE; final report item 1 reworded; (A1) the two R25 lines. |
+| `agents/sdlc-debugger.md` | RULE after line 26; step-report item 3; step 8 → Hand over; final report item 9; (A1) the two R25 lines. |
+| (A1) `agents/sdlc-analyst.md`, `agents/sdlc-spec-writer.md`, `agents/sdlc-reviewer.md`, `agents/sdlc-test-architect.md`, `agents/sdlc-api-contract.md` | The two R25 lines only. |
 | `PIPELINE.md` | New `### Commits` section; the Feature and Bug pipeline sections replaced; one Throughout line. |
-| `README.md` | Guard bullet, two design-rule rows, debugger row, K1 removed, rule-5 limits bullet. |
+| `README.md` | Guard bullet, two design-rule rows, debugger row, K1 removed, rule-5 limits bullet; (A1) README_A1. |
 | `tests/test_hooks.py` | Rule-5 tests; two existing tests adjusted; `SDLC_AGENTS` gains sdlc-api-contract. |
-| `tests/test_commit_ownership.py` (new) | Agent-file, PIPELINE.md and README checks; lookup and tidy integration tests. |
+| `tests/test_commit_ownership.py` (new) | Agent-file, PIPELINE.md and README checks; lookup and tidy integration tests; (A1) two rows. |
 
 ### Conventions to follow
 - Guard: rule regexes and sets are module-level constants (hooks/guard.py:23-25, :64-74). Deny reasons say what is
@@ -249,7 +276,7 @@ RULE, the exact bullet (ASCII apostrophe; it may wrap after "working", as shown)
     ```
   - append to the final report:
     `9. Files changed (left uncommitted; the orchestrator commits them): the regression-test files and the fix files, as two lists`.
-- agents/sdlc-api-contract.md: no change.
+- agents/sdlc-api-contract.md: no change for R1-R4. (A1) It gets the two R25 lines.
 
 ### Prose test patterns (R2)
 In each of the four files, no line may match any of these (Python `re`, `re.I`):
@@ -257,7 +284,48 @@ In each of the four files, no line may match any of these (Python `re`, `re.I`):
 - P2 `\bone commit\b`;
 - P3 `\bcommit (?:on|the|it|them|your)\b`.
 All of today's commit instructions match at least one of them. RULE, the report items, the hand-over text and the
-ground-rule line match none.
+ground-rule line match none. (A1) Neither R25 line matches any of them.
+
+### Guard work-around rule (R25, R26, A1)
+The two lines are separate bullets, ASCII only, and neither may be wrapped. GUARD_RULE is 117 characters and
+GUARD_RULE_READ is 95, each including the leading `- `:
+```
+- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
+- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+```
+Placement: add both lines, in this order, as the **last two bullets** of the named section. They go directly after
+that section's current last bullet (after its continuation lines, if it has any), with no blank line before, between
+or after them other than the blank line that already ends the section.
+
+| Agent file | Section | Goes after (current last bullet, as of b8f0269) |
+|---|---|---|
+| agents/sdlc-analyst.md | `## Ground rules (shared by all sdlc- agents)` | `- Use Bash only for read-only commands (git log, git show, ls, `--help`). You don't write files.` |
+| agents/sdlc-spec-writer.md | `## Ground rules (shared by all sdlc- agents)` | `- Use Bash only for read-only commands (git log, git show, ls, running `--help`). Write only the spec file.` |
+| agents/sdlc-reviewer.md | `## Ground rules (shared by all sdlc- agents)` | `- Use Bash only to inspect and run: … Never edit files,` / `  stage, commit, or reset.` |
+| agents/sdlc-debugger.md | `## Ground rules (shared by all sdlc- agents)` | RULE (`- **Don't commit, stage or reset.** …`, two lines) |
+| agents/sdlc-test-writer.md | `## Rules` | RULE |
+| agents/sdlc-implementer.md | `## Rules` | `- Never use `git reset --hard`, `git clean`, `git push`, or `rm -rf` outside files you created.` |
+| agents/sdlc-doc-writer.md | `## Rules` | RULE |
+| agents/sdlc-test-architect.md | `## Rules` | `- **Proportionate.** …` (two lines) |
+| agents/sdlc-api-contract.md | `## Rules` | `- Pin versions of anything you add (dependencies, plugins, GitHub Actions).` |
+
+For example, agents/sdlc-implementer.md's Rules section then ends:
+```
+- Never use `git reset --hard`, `git clean`, `git push`, or `rm -rf` outside files you created.
+- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
+- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+
+## When the spec is unclear
+```
+
+README_A1 is appended to the rule-5 limits bullet in "What it does not do yet". It goes after "…, and stops if an
+agent committed anyway." and is wrapped like the rest of the bullet. So the bullet ends:
+```
+  is). Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that
+  HEAD is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
+  rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is
+  enabled, and the orchestrator's HEAD check are the backstops.
+```
 
 ### PIPELINE.md (R9-R21)
 1. Insert this section after "### Test strategy" (after PIPELINE.md:24) and before "### Feature pipeline". The lookup
@@ -405,13 +473,16 @@ outside the pipelines. You commit their work, in the main session.
 - Debugger row (README.md:68): "…verify, siblings, commit; stops after each step" becomes
   "…verify, siblings, hand-over; stops after each step".
 - Remove README.md:207-208 (the K1 bullet).
-- Add, right after the rule-4 limits bullet (README.md:203-206):
+- Add, right after the rule-4 limits bullet (README.md:203-206). (A1) Its last sentence is README_A1 (see "Guard
+  work-around rule"):
 ```
 - The rule that denies `git commit` matches `git`, then only `-c`/`-C` options, then `commit`, as the push rule does.
   So `git --no-pager commit`, `git 2>/dev/null commit`, the `git-commit` binary, an alias (`git ci`), and commands
   that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught (`git commit-tree`
   is). Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that
-  HEAD is still the commit it made last, and stops if an agent committed anyway.
+  HEAD is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
+  rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is
+  enabled, and the orchestrator's HEAD check are the backstops.
 ```
 
 ### tests/test_hooks.py
@@ -445,6 +516,27 @@ outside the pipelines. You commit their work, in the main session.
   ```
   The test replaces `<base>` with `main` and `<prefix>: <slug>` with the wanted subject, and runs the command with
   `["/bin/sh", "-c", cmd]` in the repo, with `ENV` and a timeout.
+- (A1) More constants:
+  ```python
+  GUARD_RULE = ("- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; "
+                "stop and report the denial.")
+  GUARD_RULE_READ = "- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around."
+  GUARD_RULE_LINES = (GUARD_RULE, GUARD_RULE_READ)  # in this order, on adjacent lines
+  GUARD_RULE_SECTION = {
+      "sdlc-analyst": "## Ground rules (shared by all sdlc- agents)",
+      "sdlc-spec-writer": "## Ground rules (shared by all sdlc- agents)",
+      "sdlc-reviewer": "## Ground rules (shared by all sdlc- agents)",
+      "sdlc-debugger": "## Ground rules (shared by all sdlc- agents)",
+      "sdlc-test-writer": "## Rules",
+      "sdlc-implementer": "## Rules",
+      "sdlc-doc-writer": "## Rules",
+      "sdlc-test-architect": "## Rules",
+      "sdlc-api-contract": "## Rules",
+  }
+  README_A1 = ("Every agent is also told not to rephrase, split or wrap a denied command to get past the guard; "
+               "Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the "
+               "backstops.")
+  ```
 
 ## Edge cases
 E1. A stage changes no file (for example, the doc writer finds nothing to update) → no commit, never an empty one. The
@@ -493,6 +585,14 @@ E22. In the feature pipeline, an agent's change spans two sdlc-tidy roles → st
      person says so, and then `--allow-mixed` for the tidy and its `--show`.
 E23. The implementer is blocked, or reports test disputes or spec gaps → its changes stay uncommitted while they are
      shown. They are committed (stage commit or fixup) once the person's answer lets the pipeline go on.
+E24. (A1) The guard denies an agent's command that does something (a commit, a rebase, a pull, an sdlc-tidy run, an
+     edit the implementer may not make) → the agent does not retry it rephrased, split or wrapped (a split or built-up
+     trigger word, `printf … | sh`, an alias, a script of its own). It stops and reports the denial. If it tries
+     anyway, Claude Code's permission classifier (where enabled) and, for commits, the orchestrator's HEAD check catch
+     it, and "Throughout" stops the run.
+E25. (A1) The guard over-blocks a read-only command (rule 4 denies `grep -E "rebase|fixup" README.md`) → the agent may
+     read the same content with the Read, Grep or Glob tool instead. That is not a work-around, and the agent does not
+     have to stop. Retrying the denied command in another shell form is still a work-around (E24).
 
 ## Test plan
 Unit tests run guard.py as a subprocess or read files; integration tests use throwaway git repos.
@@ -513,11 +613,13 @@ Unit tests run guard.py as a subprocess or read files; integration tests use thr
 | `AgentFiles.test_reports_say_the_changes_are_left_uncommitted` (`UNCOMMITTED` appears in the section `## Final report (your reply)` of each of the four files, and in the debugger's `### Step report (your reply after each step, instead of the Final report)`) | R3, E11 | unit | tests/test_commit_ownership.py |
 | `AgentFiles.test_debugger_hands_over_instead_of_committing` (the debugger's `## Process` section contains `8. **Hand over.** Change nothing.`, `regression-test files (step 4)`, `fix files (step 5)` and `The orchestrator commits the test first, then the fix.`, and does not contain `8. **Commit**`; its step report contains `none for steps 1–3, 7 and 8`) | R4 | unit | tests/test_commit_ownership.py |
 | `AgentFiles.test_api_contract_still_commits` (agents/sdlc-api-contract.md contains `7. **Commit** on the current branch` and not `RULE`) | R5 | unit | tests/test_commit_ownership.py |
+| **A1 new:** `AgentFiles.test_every_agent_is_told_not_to_work_around_the_guard` (the names of `agents/*.md` (sorted, without `.md`) equal the keys of `GUARD_RULE_SECTION`. In each file, with `lines = text.splitlines()`: `lines.count(GUARD_RULE) == 1` and `lines.count(GUARD_RULE_READ) == 1` (whole lines, not wrapped, no leading spaces); `lines[lines.index(GUARD_RULE) + 1] == GUARD_RULE_READ` (in this order, adjacent); `section(text, GUARD_RULE_SECTION[name])` contains `GUARD_RULE + " " + GUARD_RULE_READ`; and the collapsed whole text contains each line exactly once) | R25, R5, E24, E25 | unit | tests/test_commit_ownership.py |
 | `Pipeline.test_commits_section` (`section(PIPELINE.md, "### Commits")` exists and contains: `` `spec: <slug>` ``, `` `tests: <slug>` ``, `` `feat: <slug>` ``, `` `fix: <slug>` ``, `` `docs: <slug>` ``, `with a fixed subject and no body`, `` letters, digits, `.`, `_` and `-`, stop and ask me for one ``, `Commit a stage when the pipeline moves past it`, `leave that work uncommitted`, `never an empty one`, `` Never `git add -A`, `git add .` or `git commit -a` ``, `lists exactly the files the agent's report lists`, `HEAD is still the commit you made last`, `never rewrite or drop a commit you didn't make`, `` `git commit --fixup=<hash>` ``, `a spec update`, `A role's first change is always its stage commit`, `None or more than one: stop and show me`, `makes the later fold conflict`, `Commit it as one fixup only if I say so`, `` `--allow-mixed` ``, `~/.claude/bin/sdlc-tidy <slug> --show`, `` never use `--no-verify` ``, `the guard still denies it`; and the raw PIPELINE.md has exactly one `LOOKUP_RE` match whose command equals R14's text; the section comes before `### Feature pipeline`) | R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, E1, E2, E4, E5, E6, E8, E10, E12, E18, E19, E22, E23 | unit | tests/test_commit_ownership.py |
 | `Pipeline.test_feature_pipeline_commit_points` (the feature section contains `` commit `spec: <feature-slug>` `` after `GATE 2`; `` then commit `tests: <feature-slug>` `` after `fail for the right reason`; `` commit `feat: <feature-slug>` ``; `with no file in both`; `` `git status --porcelain --untracked-files=all` prints nothing `` before `- sdlc-reviewer:`; `` a fixup of `feat: <feature-slug>` ``; `` commit `docs: <feature-slug>` `` before `GATE 3`; `` `git log --oneline <base>..HEAD` `` after `GATE 3`; `outside the repository`; `each fixup folds into its own stage`) | R10, R11, R13, R19, R21, E3, E7, E9 | unit | tests/test_commit_ownership.py |
 | `Pipeline.test_bug_pipeline_commit_points` (the bug section contains `siblings, hand-over`, `` `tests: <slug>` once step 4 is done ``, `` `fix: <slug>` once step 6 is done ``, `my go-ahead at a step gate`, `or from the step-8 hand-over`, `A file in both lists: stop and show me`, `on a clean tree as in feature step 5`, `` test files of `tests: <slug>` ``, `the tidy as in feature step 8`, and not `siblings, commit`) | R19, R20, E20, E21 | unit | tests/test_commit_ownership.py |
 | `Pipeline.test_throughout_names_an_agent_commit` (the Throughout section contains `or an agent committed`) | R21, E6 | unit | tests/test_commit_ownership.py |
 | `Readme.test_readme_describes_commit_ownership` (the "## Hooks and run log" section contains `every sdlc agent except sdlc-api-contract`, `git rebase` and `--show`; "## Design rules" contains `The agents never commit`, `` `feat: <slug>` ``, `` `fix: <slug>` `` and `` `git commit --fixup` ``, and `a commit by any agent other than the one-off setup agent`; "## The agents" contains `siblings, hand-over` and not `siblings, commit`; the README does not contain `until the agents stop committing`; "## What it does not do yet" contains `` `git --no-pager commit` `` and `` (`git commit-tree` is) ``) | R22 | unit | tests/test_commit_ownership.py |
+| **A1 new:** `Readme.test_readme_says_agents_do_not_work_around_a_denial` (`section(README.md, "## What it does not do yet")` contains `README_A1`, and it comes after `stops if an agent committed anyway.`) | R26, E24 | unit | tests/test_commit_ownership.py |
 | `Lookup.test_documented_lookup_finds_exactly_the_stage_commit` (a `TidyRepo` with `spec: x`, `tests: x`, and `feat: x-more` whose body is `tests: x`. The PIPELINE.md command for `tests: x` prints exactly the `tests: x` hash. After a `--fixup` of it, still only that hash. For `docs: x`, nothing. After a second commit with the subject `tests: x`, two hashes) | R14, E4 | integration | tests/test_commit_ownership.py |
 | `FixedSubjects.test_tidy_folds_fixups_of_the_feature_subjects` (a `TidyRepo` with `spec: x` (docs/specs/x.md), `tests: x` (tests/test_x.py), `feat: x` (x.py), `docs: x` (README.md), then a fixup of each of the first three, touching only that commit's file. `sdlc-tidy x`: exit 0, stdout has `7 commits → 4`, `git log --format=%s main..HEAD --` is `docs: x`, `feat: x`, `tests: x`, `spec: x`, and HEAD's tree equals the tree of `refs/tags/sdlc/x/raw`) | R24, R9 | integration | tests/test_commit_ownership.py |
 | `FixedSubjects.test_tidy_folds_fixups_of_the_bug_subjects` (`tests: bug-1` (tests/test_bug.py), `fix: bug-1` (app.py), `docs: bug-1` (README.md), a fixup of `tests:` and one of `fix:`. `sdlc-tidy bug-1`: exit 0, `5 commits → 3`, subjects `docs: bug-1`, `fix: bug-1`, `tests: bug-1`) | R24, R20 | integration | tests/test_commit_ownership.py |
@@ -563,15 +665,51 @@ I4. README.md (Design, "README.md"). Verify: `python3 -m unittest tests.test_com
     passes, and `grep -n "until the agents stop committing" README.md` prints nothing.
 I5. Full run: the acceptance criteria below.
 
+## Amendment 1 (no work-arounds of a guard denial)
+Starting point: branch `feature/commit-ownership` at b8f0269 (spec 1d31d93, tests fcb0036, implementation b8f0269;
+113 tests pass). Reason: while implementing, the implementer once tried a scratch commit with the trigger word split
+up so the guard would not see it (the documented-limits class). Claude Code's permission classifier denied it, nothing
+landed, and the implementer reported it. A prompt rule should back the hook. The user then added the second line, so
+that an agent may still read with the Read, Grep or Glob tool when the strict word rule over-blocks a read-only
+command.
+
+The test writer touches only tests/test_commit_ownership.py; the implementer touches only the nine agent files and
+README.md. Both work from this spec alone and can run in parallel: the two R25 lines, their placement and README_A1 are
+fixed above. The orchestrator commits the test writer's change as `fixup! tests: commit-ownership`, the implementer's as
+`fixup! feat: commit-ownership`, and this amendment as `fixup! spec: commit-ownership`.
+
+### Test-writer steps (A1)
+TA1. tests/test_commit_ownership.py: add `GUARD_RULE`, `GUARD_RULE_READ`, `GUARD_RULE_LINES`, `GUARD_RULE_SECTION` and
+     `README_A1` (Design, "tests/test_commit_ownership.py"). Add
+     `AgentFiles.test_every_agent_is_told_not_to_work_around_the_guard` and
+     `Readme.test_readme_says_agents_do_not_work_around_a_denial` (the two "A1 new" rows). Change no existing test.
+     Verify: against b8f0269, in a git worktree outside the repository (removed afterwards), the two new tests fail
+     because the lines are missing (not on a typo or an import error), and the other 113 tests pass.
+
+### Implementer steps (A1)
+IA1. Add the two R25 lines, in order and adjacent, to the nine agent files as the last two bullets of the section in
+     the placement table (Design, "Guard work-around rule"). Each goes on one line. Verify, for each of the nine files:
+     - `grep -c -x -F -- "- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial." <file>`
+       prints `1`;
+     - `grep -c -x -F -- "- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around." <file>`
+       prints `1`;
+     - `grep -A1 -x -F -- "- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial." <file>`
+       prints exactly the two lines, in that order.
+     The CI frontmatter step still passes, because the frontmatter is unchanged.
+IA2. README.md: append README_A1 to the rule-5 limits bullet (Design, "Guard work-around rule"). Verify:
+     `python3 -m unittest tests.test_commit_ownership tests.test_tidy.Docs -v` passes once TA1 exists, and
+     `python3 -m unittest discover -s tests -v` passes (115 tests).
+
 ## Acceptance criteria
 - `python3 -m unittest discover -s tests -v` (Python 3.10, git 2.34.1 locally) → all tests pass, including
-  tests/test_commit_ownership.py; no test needs network access.
+  tests/test_commit_ownership.py; no test needs network access. (A1) 115 tests after Amendment 1.
 - The same command under Python 3.12 in CI (.github/workflows/test.yml, unchanged) → passes, and so does the
   agent-frontmatter step.
-- `git diff main --stat` → only hooks/guard.py, the four agent files, PIPELINE.md, README.md, tests/test_hooks.py,
+- `git diff main --stat` → only hooks/guard.py, (A1) the nine agent files, PIPELINE.md, README.md, tests/test_hooks.py,
   tests/test_commit_ownership.py and this spec.
-- `git diff main -- bin/ agents/sdlc-api-contract.md agents/sdlc-analyst.md agents/sdlc-spec-writer.md agents/sdlc-reviewer.md agents/sdlc-test-architect.md install.sh .github/`
-  → empty.
+- `git diff main -- bin/ install.sh .github/` → empty.
+- (A1) `git diff main -- agents/sdlc-api-contract.md agents/sdlc-analyst.md agents/sdlc-spec-writer.md agents/sdlc-reviewer.md agents/sdlc-test-architect.md`
+  → exactly two added lines per file (the two R25 lines) and no removed line.
 - `grep -n "siblings, commit" README.md PIPELINE.md agents/sdlc-debugger.md` → nothing.
 
 ## Assumptions
@@ -617,6 +755,22 @@ I5. Full run: the acceptance criteria below.
   what the hook denies and would otherwise be wrong.
 - **Because install.sh links hooks/ to this checkout,** the new rule applies to this branch's own agents as soon as
   guard.py changes in the working tree. The implementation steps say how to verify it anyway.
+- (A1) **Placement in agents with no Rules section.** The brief said "its rules section (Ground rules for the
+  debugger)". The analyst, spec writer and reviewer have no `## Rules` section either, so they get the lines in Ground
+  rules, as the debugger does. No new section is created.
+- (A1) **Two bullets, not one.** Each sentence gets its own bullet line (117 and 95 characters), so neither has to wrap
+  and the test can compare whole lines. One combined line would be 211 characters, far beyond the files' line width.
+  A fixed position (the last two bullets, in order) gives the implementer no choice to make. The test checks the
+  section, the order and that the lines are adjacent, not the position within the section.
+- (A1) **The test pins the set of agent files** to the nine names. A tenth agent file fails the test until it is
+  added to `GUARD_RULE_SECTION`, so a new agent cannot ship without the lines.
+- (A1) **README_A1 says "where it is enabled".** The permission classifier is a Claude Code feature that depends on
+  the session's permission mode, so the README does not promise it is always there. The HEAD check covers commits only.
+  The README sentence names both, as the brief asked. It does not mention the Read/Grep/Glob line, which concerns
+  only how agents read files, not a limit of the guard.
+- (A1) **The README sentence goes into the rule-5 limits bullet**, the guard limit closest to the incident, not into
+  the rule-4 bullet or the guard bullet. The rule itself covers every denial.
+- (A1) **A README test row was added** besides the AgentFiles row, so R26 has a test, like every R.
 
 ## Open questions
 None blocking.
@@ -628,3 +782,5 @@ None blocking.
 3. Rule 5 shares the raw-text limits of rules 1 and 2: `git --no-pager commit`, `git-commit` and aliases are not
    caught, and a mention of `git commit` outside a plain read-only command (for example in a heredoc written to a
    file) is denied. Should all three rules move to a word-based reading later, together with tidy-history's Q5?
+4. (A1) Answered: the user chose to add the second line, GUARD_RULE_READ ("Using the Read, Grep or Glob tool instead
+   of a denied read-only command is not a work-around."). R25 is now two lines (E25).
