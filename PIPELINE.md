@@ -32,7 +32,11 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
   `tests: <slug>` (the regression test), `fix: <slug>` (the fix), `docs: <slug>` (documentation files), and
   `spec: <slug>` if the spec writer updates a spec. `<slug>` is the feature slug; in the bug pipeline, see its step 1.
 - **Slug rule.** Before the first commit of a run, check that the slug starts with a letter or digit, has only
-  letters, digits, `.`, `_` and `-`, and that `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds. If not,
+  letters, digits, `.`, `_` and `-`, and that `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds. Then check
+  that no tag is in the way of `sdlc/<slug>/raw` (sdlc-tidy would refuse the slug): this read-only command must print
+  nothing:
+  `git for-each-ref --format='%(refname)' refs/tags/sdlc | awk -v c='<slug>' '$0 == "refs/tags/sdlc" || $0 == "refs/tags/sdlc/" c || $0 == "refs/tags/sdlc/" c "/raw" || index($0, "refs/tags/sdlc/" c "/raw/") == 1'`
+  If it prints `refs/tags/sdlc`, stop and show me: no slug can work until that tag is gone. If any other check fails,
   stop and ask me for one.
 - **When.** Commit a stage when the pipeline moves past it; the steps below say where. While you stop to show me
   something about an agent's work, leave that work uncommitted, and commit it once my answer lets the pipeline go on.
@@ -55,10 +59,12 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
 - **Why never a plain commit:** a plain commit after a stage commit that touches the same file makes the later fold
   conflict, so sdlc-tidy refuses ("the rebase stopped at …") and the history can't be tidied without me.
 - **Roles by path**, as sdlc-tidy sorts them (paths from the repository root; the first match wins): spec, under
-  `docs/specs/`; tests, a match for a pattern in the project's `.sdlc/test-paths` or, without that file, the guard's
-  default test paths (`DEFAULT_TEST_PATHS` in `~/.claude/hooks/sdlc-agents/guard.py`: test folders, `*.test.*`,
-  `test_*.py`, `*_test.go`, `*Test.java`, …); docs, a file name starting with `README` or `CHANGELOG` in any folder,
-  or a path under the top-level `docs/` folder; code, everything else, other `*.md` files included.
+  `docs/specs/`; tests, a match for a pattern in the project's `.sdlc/test-paths` (used as written) or, without that
+  file, the guard's default test paths (`DEFAULT_TEST_PATHS` in `~/.claude/hooks/sdlc-agents/guard.py`: test folders,
+  `*.test.*`, `test_*.py`, `*_test.go`, `*Test.java`, …; never a Markdown (`.md`) file under the top-level `docs/`
+  folder other than `docs/specs/`, so `docs/testing/test-strategy.md` is docs); docs, a file name starting with
+  `README` or `CHANGELOG` in any folder, or a path under the top-level `docs/` folder; code, everything else, other
+  `*.md` files included.
 - **One sdlc-tidy role per commit:** spec, tests, or code and docs together. In the feature pipeline, the spec
   writer's files must be spec, the test writer's tests, and the implementer's and the doc writer's code or docs. A
   file outside its agent's role broke that agent's rules: stop and show me, and commit it only as I say. A fixup that
@@ -114,9 +120,10 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
    It folds each fixup into its commit, keeps the raw history as the tag `sdlc/<feature-slug>/raw`, and moves the branch
    only if the files are identical and the tests pass. It reads the test command from the project's `.sdlc/test-cmd`;
    if there is none, pass the command the reviewer ran with `--test-cmd "<command>"`. Use `--no-tests` only if I ask.
-   Show me its summary as printed. If it refuses, show me the reason and stop: it changed nothing. Never run the push
-   commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints. The stage commits have
-   the fixed subjects from Commits and every fixup names one of them, so each fixup folds into its own stage.
+   Show me its summary as printed. If it refuses, show me the reason and stop: it changed nothing. Never run the push,
+   keep or drop commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints. The stage
+   commits have the fixed subjects from Commits and every fixup names one of them, so each fixup folds into its own
+   stage.
 
 ### Bug pipeline
 1. **sdlc-debugger, one step at a time** (its Process has 8 steps: reproduce, locate, root cause, regression test,
@@ -134,9 +141,9 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
      - **Slug**, fixed before the first commit of the run. Start from the spec's slug if the debugger has named a
        spec by then, else the branch name after its last `/`. Use the first of `<stem>`, `<stem>-fix`,
        `<stem>-fix-2`, `<stem>-fix-3`, … that no stage commit in `<base>..HEAD` uses (no subject
-       `<prefix>: <candidate>`), for which the tag `sdlc/<candidate>/raw` does not exist
-       (`git rev-parse -q --verify refs/tags/sdlc/<candidate>/raw` fails), and that passes the slug rule. Use it for
-       every commit of the run and for the tidy.
+       `<prefix>: <candidate>`), for which the tag check of the slug rule (with `<candidate>` for `<slug>`) prints
+       nothing, and that passes the rest of the slug rule. If the tag check prints `refs/tags/sdlc`, stop and show me.
+       Use it for every commit of the run and for the tidy.
      - **Roles by path** (see Commits): tests files go to `tests: <slug>`, docs files to `docs: <slug>`, code files
        to `fix: <slug>`. A spec file changed by the debugger: stop and show me.
      - **When.** When you move on after a debugger run (my go-ahead at a step gate, or the end of a run I told you
