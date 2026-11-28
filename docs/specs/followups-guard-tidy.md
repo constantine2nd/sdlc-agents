@@ -1386,3 +1386,11 @@ branch. Each has a fix idea for a later branch.
   mode it does not read the tests. In round 1 it tried a split-string work-around, which the permission check
   blocked. Fix idea: a sanctioned check step, for example the orchestrator running the full suite after the tests
   commit and passing the failures back.
+- **K10.** The hooks/guard.py docstring still says the `--show` exception accepts `$HOME/.claude/bin/sdlc-tidy` and
+  `$CLAUDE_CONFIG_DIR/bin/sdlc-tidy`. Typed literally, with the `$`, these are denied, because `SHOW_CHARS` has no
+  `$`; only the expanded absolute path passes. The README is correct. Fix: one docstring line; batch it with other
+  tiny issues.
+- **K11.** sdlc-spec-writer has no Edit tool (its tools are Read, Grep, Glob, Bash and Write), so even a one-line spec
+  change rewrites the whole file (about 1,500 lines here), which is slow. Shell edits are no alternative, because the
+  guard denies the trigger words that specs are full of. Fix: add Edit to the agent's tools in
+  agents/sdlc-spec-writer.md; batch it with other tiny issues.
