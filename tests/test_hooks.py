@@ -61,7 +61,7 @@ GIT_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ALL_SDLC = GOVERNED + ("sdlc-api-contract",)
 # Rule 2's reason (commit-ownership R7), and the start of rule 4's (tidy-history R21).
 MAIN_REASON = "{} may not commit on {}. Stop and report: work happens on a feature branch."
-RULE4_PREFIX = "{} may not rebase, pull, or run sdlc-tidy"
+RULE4_PREFIX = "{} may not rebase, pull, or run git-fold-fixups"
 # Rule 3's reason, and the fail-closed reason of followups-guard-tidy R9.
 RULE3_REASON = ("sdlc-implementer may not change {}: tests and the spec are written by other agents. If a test or the "
                 "spec looks wrong, leave it and report it as a test dispute or spec gap.")
@@ -327,7 +327,7 @@ class GuardBash(unittest.TestCase):
                 # sdlc-api-contract is not governed by rule 5, so rule 4 still denies it (unchanged).
                 self.assertEqual(self.bash(command, "sdlc-api-contract", cwd=repo), "deny", command)
                 self.assertTrue(self.bash_reason(command, "sdlc-api-contract", cwd=repo).startswith(
-                    "sdlc-api-contract may not rebase, pull, or run sdlc-tidy"), command)
+                    "sdlc-api-contract may not rebase, pull, or run git-fold-fixups"), command)
 
     def test_staging_reading_and_mentions_pass_rule_5(self):  # Covers: R6, E17 (commit-ownership)
         commands = ("git add -- x.py", "git reset HEAD x.py", "git status", "git show HEAD",
@@ -593,39 +593,39 @@ class GuardBash(unittest.TestCase):
     def test_show_runs_with_push_or_commit_in_the_slug_pass(self):  # Covers: R4, E8 (A3: changed)
         with GitRepo("feature/x") as repo:
             self.assertDecisions(None, (
-                "~/.claude/bin/sdlc-tidy commit-ownership --show", "~/.claude/bin/sdlc-tidy push-fix --show",
-                "~/.claude/bin/sdlc-tidy push-fix --show --allow-mixed --base origin/main",
-                "sdlc-tidy git-commit --show --base main"), repo, agents=ALL_SDLC)
-            self.assertDecisions("rule 1", ("~/.claude/bin/sdlc-tidy git-push",  # not --show: rule 1 comes first
-                                            "~/.claude/bin/sdlc-tidy git-push --show $(x)",
+                "~/.claude/bin/git-fold-fixups commit-ownership --show", "~/.claude/bin/git-fold-fixups push-fix --show",
+                "~/.claude/bin/git-fold-fixups push-fix --show --allow-mixed --base origin/main",
+                "git-fold-fixups git-commit --show --base main"), repo, agents=ALL_SDLC)
+            self.assertDecisions("rule 1", ("~/.claude/bin/git-fold-fixups git-push",  # not --show: rule 1 comes first
+                                            "~/.claude/bin/git-fold-fixups git-push --show $(x)",
                                             # A3: not the installed script, so not a --show run
-                                            "/home/u/git/x/bin/sdlc-tidy push-fix --show",
-                                            "/home/u/git/x/bin/sdlc-tidy push-fix --show --allow-mixed --base origin/main"),
+                                            "/home/u/git/x/bin/git-fold-fixups push-fix --show",
+                                            "/home/u/git/x/bin/git-fold-fixups push-fix --show --allow-mixed --base origin/main"),
                                  repo)
-            self.assertDecisions("rule 5", ("sdlc-tidy git-commit --show; git commit -m x",), repo)
+            self.assertDecisions("rule 5", ("git-fold-fixups git-commit --show; git commit -m x",), repo)
         with GitRepo("main") as repo:  # rule 2 has the --show exception too
-            self.assertDecisions(None, ("~/.claude/bin/sdlc-tidy commit-ownership --show",
-                                        "sdlc-tidy git-commit --show --base main"), repo,
+            self.assertDecisions(None, ("~/.claude/bin/git-fold-fixups commit-ownership --show",
+                                        "git-fold-fixups git-commit --show --base main"), repo,
                                  agents=("sdlc-implementer", "sdlc-api-contract"))
 
     def test_show_run_accepts_only_the_installed_script(self):  # Covers: R4, E35 (A3)
         home = {"HOME": "/home/u"}
         with GitRepo("feature/x") as repo:
-            self.assertDecisions("rule 5", ("./commit/sdlc-tidy x --show", "sdlc-tidy x --show --base commit"), repo)
-            self.assertDecisions("rule 4", ("./commit/sdlc-tidy x --show",), repo, agents=("sdlc-api-contract",))
-            self.assertDecisions("rule 1", ("/tmp/push/sdlc-tidy x --show", "sdlc-tidy x --show --base push"), repo)
-            self.assertDecisions("rule 4", ("./x/sdlc-tidy x --show", "bin/sdlc-tidy x --show"), repo)
-            self.assertDecisions(None, ("sdlc-tidy x --show", "~/.claude/bin/sdlc-tidy x --show"), repo,
+            self.assertDecisions("rule 5", ("./commit/git-fold-fixups x --show", "git-fold-fixups x --show --base commit"), repo)
+            self.assertDecisions("rule 4", ("./commit/git-fold-fixups x --show",), repo, agents=("sdlc-api-contract",))
+            self.assertDecisions("rule 1", ("/tmp/push/git-fold-fixups x --show", "git-fold-fixups x --show --base push"), repo)
+            self.assertDecisions("rule 4", ("./x/git-fold-fixups x --show", "bin/git-fold-fixups x --show"), repo)
+            self.assertDecisions(None, ("git-fold-fixups x --show", "~/.claude/bin/git-fold-fixups x --show"), repo,
                                  agents=ALL_SDLC)
-            self.assertDecisions(None, ("/home/u/.claude/bin/sdlc-tidy x --show",), repo, agents=ALL_SDLC, env=home)
-            config = "/home/u/.config/claude/bin/sdlc-tidy x --show"
+            self.assertDecisions(None, ("/home/u/.claude/bin/git-fold-fixups x --show",), repo, agents=ALL_SDLC, env=home)
+            config = "/home/u/.config/claude/bin/git-fold-fixups x --show"
             self.assertDecisions(None, (config,), repo, agents=ALL_SDLC,
                                  env=dict(home, CLAUDE_CONFIG_DIR="/home/u/.config/claude"))
             self.assertDecisions("rule 4", (config,), repo, env=home)  # without CLAUDE_CONFIG_DIR
-            self.assertDecisions(None, ("/home/u/cfg/bin/sdlc-tidy x --show",), repo, agents=ALL_SDLC,
+            self.assertDecisions(None, ("/home/u/cfg/bin/git-fold-fixups x --show",), repo, agents=ALL_SDLC,
                                  env=dict(home, CLAUDE_CONFIG_DIR="~/cfg"))
         with GitRepo("main") as repo:
-            self.assertDecisions("rule 2", ("sdlc-tidy x --show --base commit",), repo,
+            self.assertDecisions("rule 2", ("git-fold-fixups x --show --base commit",), repo,
                                  agents=("sdlc-implementer", "sdlc-api-contract"), branch="main")
 
     def test_documented_comment_gaps_give_no_decision(self):  # Covers: R2, E34 (A3)
@@ -664,7 +664,7 @@ class GuardBash(unittest.TestCase):
             self.assertDecisions("rule 4", ("git com\\\nmit -m 'rebase later'",), repo, agents=("sdlc-api-contract",))
 
     # Rule 4 (docs/specs/tidy-history.md, R21 as of Amendment 2): a strict word rule. A command that mentions rebase,
-    # sdlc-tidy or git ... pull is denied unless it is a plain read-only use or a plain `sdlc-tidy <slug> --show` run.
+    # git-fold-fixups or git ... pull is denied unless it is a plain read-only use or a plain `git-fold-fixups <slug> --show` run.
     # commit-ownership (R7, E14): sdlc-api-contract too, the one agent that may commit, so rule 4 is checked for it.
     SDLC_AGENTS = ("sdlc-implementer", "sdlc-reviewer", "sdlc-debugger", "sdlc-doc-writer", "sdlc-test-writer",
                    "sdlc-api-contract")
@@ -682,52 +682,63 @@ class GuardBash(unittest.TestCase):
     def test_rebase_and_sdlc_tidy_are_denied(self):  # Covers: R21, E27
         self.assertDenied((
             "git rebase -i --autosquash main", "git -C /x rebase main", "git -c a=b rebase --continue",
-            "cd x && git rebase main", "sdlc-tidy x", "~/.claude/bin/sdlc-tidy x", "python3 bin/sdlc-tidy x",
-            "python3 -I bin/sdlc-tidy x --no-tests", "cd r && ~/.claude/bin/sdlc-tidy x", "true || sdlc-tidy x",
-            "FOO=1 sdlc-tidy x", "env FOO=1 sdlc-tidy x", "timeout 600 sdlc-tidy x", "nohup sdlc-tidy x",
-            "time sdlc-tidy x", "exec sdlc-tidy x", "xargs sdlc-tidy x", "echo x | xargs sdlc-tidy",
-            "command sdlc-tidy x", 'bash -c "sdlc-tidy x"', "sh -lc 'cd r && sdlc-tidy x'",
-            "bash -o pipefail -c 'sdlc-tidy x'", "env python3 ~/.claude/bin/sdlc-tidy x",
-            "/usr/bin/python3 bin/sdlc-tidy x", 'eval "sdlc-tidy x"', '"$HOME/.claude/bin/sdlc-tidy" x',
+            "cd x && git rebase main", "git-fold-fixups x", "~/.claude/bin/git-fold-fixups x", "python3 bin/git-fold-fixups x",
+            "python3 -I bin/git-fold-fixups x --no-tests", "cd r && ~/.claude/bin/git-fold-fixups x", "true || git-fold-fixups x",
+            "FOO=1 git-fold-fixups x", "env FOO=1 git-fold-fixups x", "timeout 600 git-fold-fixups x", "nohup git-fold-fixups x",
+            "time git-fold-fixups x", "exec git-fold-fixups x", "xargs git-fold-fixups x", "echo x | xargs git-fold-fixups",
+            "command git-fold-fixups x", 'bash -c "git-fold-fixups x"', "sh -lc 'cd r && git-fold-fixups x'",
+            "bash -o pipefail -c 'git-fold-fixups x'", "env python3 ~/.claude/bin/git-fold-fixups x",
+            "/usr/bin/python3 bin/git-fold-fixups x", 'eval "git-fold-fixups x"', '"$HOME/.claude/bin/git-fold-fixups" x',
             "timeout 60 git rebase main", 'bash -c "git rebase main"'))
 
     def test_only_a_real_show_run_of_sdlc_tidy_passes(self):  # Covers: R21, E28
         self.assertDenied((
-            "sdlc-tidy x --sh", 'sdlc-tidy x --test-cmd "echo --show"', "sdlc-tidy x --test-cmd=--show",
-            "sdlc-tidy x --show; sdlc-tidy x", "sdlc-tidy x --show && ~/.claude/bin/sdlc-tidy x --no-tests",
-            "sdlc-tidy x\nsdlc-tidy x --show", "echo $(sdlc-tidy x)", "echo `sdlc-tidy x`", 'echo "$(sdlc-tidy x)"',
-            "sdlc-tidy x --show $(sdlc-tidy x)", "sdlc-tidy x --show 'unterminated", "echo 'git rebase",
-            "sdlc-tidy -- --show", "sdlc-tidy x -- --show",
+            "git-fold-fixups x --sh", 'git-fold-fixups x --test-cmd "echo --show"', "git-fold-fixups x --test-cmd=--show",
+            "git-fold-fixups x --show; git-fold-fixups x", "git-fold-fixups x --show && ~/.claude/bin/git-fold-fixups x --no-tests",
+            "git-fold-fixups x\ngit-fold-fixups x --show", "echo $(git-fold-fixups x)", "echo `git-fold-fixups x`", 'echo "$(git-fold-fixups x)"',
+            "git-fold-fixups x --show $(git-fold-fixups x)", "git-fold-fixups x --show 'unterminated", "echo 'git rebase",
+            "git-fold-fixups -- --show", "git-fold-fixups x -- --show",
             # A2: show forms allowed under A1, now denied
-            '"$HOME/.claude/bin/sdlc-tidy" x --show', "python3 -I bin/sdlc-tidy x --show --base main",
-            "cd r && ~/.claude/bin/sdlc-tidy x --show --allow-mixed", "~/.claude/bin/sdlc-tidy x --show | head -40",
-            'sdlc-tidy x --show --test-cmd "npm test"', 'sdlc-tidy x --show --test-cmd "a|b"',
-            "timeout 600 sdlc-tidy x --show", 'bash -c "sdlc-tidy x --show"',
-            "env python3 ~/.claude/bin/sdlc-tidy x --show"))
+            '"$HOME/.claude/bin/git-fold-fixups" x --show', "python3 -I bin/git-fold-fixups x --show --base main",
+            "cd r && ~/.claude/bin/git-fold-fixups x --show --allow-mixed", "~/.claude/bin/git-fold-fixups x --show | head -40",
+            'git-fold-fixups x --show --test-cmd "npm test"', 'git-fold-fixups x --show --test-cmd "a|b"',
+            "timeout 600 git-fold-fixups x --show", 'bash -c "git-fold-fixups x --show"',
+            "env python3 ~/.claude/bin/git-fold-fixups x --show"))
 
     def test_sdlc_tidy_show_passes(self):  # Covers: R21; followups-guard-tidy R4, E35 (A3: changed)
         self.assertNoDecision((
-            "sdlc-tidy x --show", "sdlc-tidy --show x", "~/.claude/bin/sdlc-tidy x --show",
-            "~/.claude/bin/sdlc-tidy x --show --base main"))
+            "git-fold-fixups x --show", "git-fold-fixups --show x", "~/.claude/bin/git-fold-fixups x --show",
+            "~/.claude/bin/git-fold-fixups x --show --base main"))
         # A3: the installed script under $HOME, as the guard's HOME gives it
         for agent in self.SDLC_AGENTS:
-            self.assertIsNone(self.bash("/home/u/.claude/bin/sdlc-tidy tidy-history --show", agent,
+            self.assertIsNone(self.bash("/home/u/.claude/bin/git-fold-fixups tidy-history --show", agent,
                                         env={"HOME": "/home/u"}), agent)
-        # A3: any other path ending in sdlc-tidy is not a --show run
-        self.assertDecisions("rule 4", ("bin/sdlc-tidy x --show --allow-mixed --base origin/main",), None)
+        # A3: any other path ending in git-fold-fixups is not a --show run
+        self.assertDecisions("rule 4", ("bin/git-fold-fixups x --show --allow-mixed --base origin/main",), None)
+
+    def test_old_name_and_git_subcommand_form_are_rule_4(self):  # rename sdlc-tidy -> git-fold-fixups
+        # the old name is still a trigger word, even as a --show run, so an old link cannot pass;
+        # `git fold-fixups` (git finds git-fold-fixups on the PATH) is caught by the word fold-fixups,
+        # and is never a --show run: only the installed script's exact path is
+        self.assertDecisions("rule 4", (
+            "sdlc-tidy x", "sdlc-tidy x --show", "~/.claude/bin/sdlc-tidy x --show",
+            "git fold-fixups x", "git fold-fixups x --show", "git-fold-fixups x", "fold-fixups x --show",
+            "~/.claude/bin/git-fold-fixups x --no-tests"), None)
+        self.assertNoDecision(("cat bin/git-fold-fixups", "git log --oneline -- bin/git-fold-fixups",
+                               "grep -n fold-fixups README.md", "ls ~/.claude/bin/sdlc-tidy"))
 
     # Covers: R21; commit-ownership R7, R23 (a plain commit is now a rule-5 case), R27 (A3: `git stash push` is denied)
     def test_read_only_uses_pass(self):
         with GitRepo("feature/x") as repo:  # a feature branch, so rule 2 (commit on main) stays out of the way
             self.assertNoDecision((
                 # read-only uses of a mentioned word
-                "cat bin/sdlc-tidy", "cat bin/sdlc-tidy | head", "ls ~/.claude/bin/sdlc-tidy",
-                "grep -rn sdlc-tidy README.md", "grep -rn rebase README.md", "grep -n rebase PIPELINE.md",
-                "git log -p bin/sdlc-tidy", "git diff main -- bin/sdlc-tidy", "git log --grep rebase",
-                "git show HEAD:bin/sdlc-tidy | head -50", "git blame bin/sdlc-tidy",  # A3: git grep moved to denied
-                "cd /x && git log --oneline --grep sdlc-tidy", "echo git rebase", "echo 'sdlc-tidy x'",
-                r"printf '%s\n' 'git rebase main'", "wc -l bin/sdlc-tidy; head -5 bin/sdlc-tidy",
-                "test -x bin/sdlc-tidy && echo ok", "git log --oneline --grep pull",
+                "cat bin/git-fold-fixups", "cat bin/git-fold-fixups | head", "ls ~/.claude/bin/git-fold-fixups",
+                "grep -rn git-fold-fixups README.md", "grep -rn rebase README.md", "grep -n rebase PIPELINE.md",
+                "git log -p bin/git-fold-fixups", "git diff main -- bin/git-fold-fixups", "git log --grep rebase",
+                "git show HEAD:bin/git-fold-fixups | head -50", "git blame bin/git-fold-fixups",  # A3: git grep moved to denied
+                "cd /x && git log --oneline --grep git-fold-fixups", "echo git rebase", "echo 'git-fold-fixups x'",
+                r"printf '%s\n' 'git rebase main'", "wc -l bin/git-fold-fixups; head -5 bin/git-fold-fixups",
+                "test -x bin/git-fold-fixups && echo ok", "git log --oneline --grep pull",
                 # no trigger at all
                 "python3 -m unittest discover -s tests", "git status",
                 "echo 'unterminated", "npm test", "gh pr view 3"), cwd=repo)
@@ -738,11 +749,11 @@ class GuardBash(unittest.TestCase):
         with GitRepo("feature/x") as repo:  # a feature branch, so rule 2 (commit on main) stays out of the way
             self.assertDenied((
                 'git commit -m "Guard: deny git rebase for sdlc agents"',
-                'git commit -m "sdlc-tidy: refuse a slug that starts with -"',
-                "git commit -F - <<'EOF'\nsdlc-tidy: fold fixups into their stage commits\nsdlc-tidy x\n"
+                'git commit -m "git-fold-fixups: refuse a slug that starts with -"',
+                "git commit -F - <<'EOF'\ngit-fold-fixups: fold fixups into their stage commits\ngit-fold-fixups x\n"
                 "git rebase main\nEOF",
-                "cat <<-EOF > notes.txt\n\tsdlc-tidy x\n\tEOF\ngit status",
-                "VAR=/path/bin/sdlc-tidy", 'p="bin/sdlc-tidy"', "# sdlc-tidy x", 'git stash push -m "wip: rebase later"',
+                "cat <<-EOF > notes.txt\n\tgit-fold-fixups x\n\tEOF\ngit status",
+                "VAR=/path/bin/git-fold-fixups", 'p="bin/git-fold-fixups"', "# git-fold-fixups x", 'git stash push -m "wip: rebase later"',
                 "git config rebase.autoSquash true"), cwd=repo)
 
     def test_former_parser_bypasses_are_denied(self):  # Covers: R21, E27
@@ -765,9 +776,9 @@ class GuardBash(unittest.TestCase):
 
     def test_read_only_forms_with_forbidden_characters_are_denied(self):  # Covers: R21, E27, E34
         self.assertDenied((
-            "cat bin/sdlc-tidy > /tmp/copy", "rg rebase README.md", "less bin/sdlc-tidy",
-            'grep -E "rebase|fixup" README.md', "git grep -O'sh -c x' rebase", "find . -name sdlc-tidy",
-            "sed -n 1p bin/sdlc-tidy", "python3 -m py_compile bin/sdlc-tidy", "grep rebase README.md &",
+            "cat bin/git-fold-fixups > /tmp/copy", "rg rebase README.md", "less bin/git-fold-fixups",
+            'grep -E "rebase|fixup" README.md', "git grep -O'sh -c x' rebase", "find . -name git-fold-fixups",
+            "sed -n 1p bin/git-fold-fixups", "python3 -m py_compile bin/git-fold-fixups", "grep rebase README.md &",
             # A3 (E34): git grep with a trigger word is never a read-only use
             "git grep -n rebase -- hooks/", "git grep rebase", "git grep -nO'sh -c x' rebase", "git grep -iOless rebase",
             "git grep --open=less rebase", "git grep --open-files=less rebase",
@@ -775,7 +786,7 @@ class GuardBash(unittest.TestCase):
 
     def test_main_session_may_tidy(self):  # Covers: R21
         for agent in ("", "Explore"):
-            self.assertIsNone(self.bash("~/.claude/bin/sdlc-tidy x", agent=agent), agent)
+            self.assertIsNone(self.bash("~/.claude/bin/git-fold-fixups x", agent=agent), agent)
             self.assertIsNone(self.bash("git rebase -i --autosquash main", agent=agent), agent)
 
 

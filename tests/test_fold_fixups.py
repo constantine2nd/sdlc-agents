@@ -1,4 +1,4 @@
-"""Tests for bin/sdlc-tidy (spec: docs/specs/tidy-history.md). Run: python3 -m unittest discover -s tests
+"""Tests for bin/git-fold-fixups (spec: docs/specs/tidy-history.md). Run: python3 -m unittest discover -s tests
 
 The script is a black box: every test runs it as a subprocess in a throwaway repository. No test needs network
 access, a global git identity, or any global or system git config (R25).
@@ -15,10 +15,10 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TIDY = os.path.join(ROOT, "bin", "sdlc-tidy")
-PREFIX = "sdlc-tidy: refused: "
-PROGRESS = "sdlc-tidy: running tests: "
-INTERRUPTED = "sdlc-tidy: interrupted; nothing was changed"
+TIDY = os.path.join(ROOT, "bin", "git-fold-fixups")
+PREFIX = "git-fold-fixups: refused: "
+PROGRESS = "git-fold-fixups: running tests: "
+INTERRUPTED = "git-fold-fixups: interrupted; nothing was changed"
 TAG = "sdlc/x/raw"
 
 # R3 (A3): the repository-location variables. Only the M28 test sets them, on purpose.
@@ -35,7 +35,7 @@ ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
 q = shlex.quote
 # followups-guard-tidy N2 and M30
-CHECKING = "sdlc-tidy: checking whether {} has {}"
+CHECKING = "git-fold-fixups: checking whether {} has {}"
 UNREADABLE_TEST_CMD = 'cannot read .sdlc/test-cmd ({}); fix it, or pass --test-cmd "<command>" or --no-tests'
 
 
@@ -137,7 +137,7 @@ class TidyRepo:
         return sum(1 for l in self.git("worktree", "list", "--porcelain").splitlines() if l.startswith("worktree "))
 
     def leftover_temp_dirs(self):
-        return [n for n in os.listdir(self.tmpdir) if n.startswith("sdlc-tidy-")]
+        return [n for n in os.listdir(self.tmpdir) if n.startswith("git-fold-fixups-")]
 
     # state
     def settle(self):
@@ -327,7 +327,7 @@ class TidyCase(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         base_short = repo.short(repo.merge_base(base))
         branch = repo.git("rev-parse", "--abbrev-ref", "HEAD")
-        self.assertIn(f"sdlc-tidy: nothing to tidy on {branch} (no fixup! commits after {base_short})",
+        self.assertIn(f"git-fold-fixups: nothing to tidy on {branch} (no fixup! commits after {base_short})",
                       out.stdout.splitlines())
 
 
@@ -342,14 +342,14 @@ class Usage(TidyCase):
                 with self.subTest(args=args):
                     out = repo.tidy(*args)
                     self.assertEqual(out.returncode, 2, out.stderr)
-                    self.assertIn("usage: sdlc-tidy", out.stderr)
+                    self.assertIn("usage: git-fold-fixups", out.stderr)
                     self.assertNotIn("preview for", out.stdout)  # --sh is not taken for --show
             self.assertEqual(repo.snapshot(), before)
             self.assertFalse(repo.tag_exists())
 
     def test_script_is_an_executable_python3_script(self):  # Covers: R1
         self.assertTrue(os.path.isfile(TIDY), TIDY)
-        self.assertTrue(os.stat(TIDY).st_mode & 0o111, "bin/sdlc-tidy is not executable")
+        self.assertTrue(os.stat(TIDY).st_mode & 0o111, "bin/git-fold-fixups is not executable")
         with open(TIDY, encoding="utf-8") as f:
             self.assertEqual(f.readline().rstrip("\n"), "#!/usr/bin/env python3")
 
@@ -362,7 +362,7 @@ class Usage(TidyCase):
                     out = repo.tidy(slug, "--no-tests")
                     self.assertRefused(out, "is not a valid slug", repo, before)
                     self.assertEqual(repo.git("tag", "-l"), "")
-            # A1 (E16): a slug starting with "-". `sdlc-tidy -- --show` is a real run that looks like a --show run.
+            # A1 (E16): a slug starting with "-". `git-fold-fixups -- --show` is a real run that looks like a --show run.
             for args in (["--", "--show"], ["--", "-x"]):
                 with self.subTest(args=args):
                     out = repo.tidy(*args)
@@ -481,7 +481,7 @@ class Prechecks(TidyCase):
             self.assertFalse(repo.tag_exists())
 
     def test_nothing_to_tidy_notes_squash_and_amend(self):  # Covers: R4, E26
-        note = "  note: 2 squash!/amend! commits are not folded; sdlc-tidy folds only fixup! commits"
+        note = "  note: 2 squash!/amend! commits are not folded; git-fold-fixups folds only fixup! commits"
         with TidyRepo() as repo:
             c = standard(repo, fixups=False)
             repo.write({"x.py": "impl v2\n"})
@@ -491,7 +491,7 @@ class Prechecks(TidyCase):
             repo.git("add", "tests/test_x.py")
             repo.git("commit", "-q", f"--fixup=amend:{c['B']}", env=dict(repo._dates(), GIT_EDITOR=":"))
             base = repo.short(repo.merge_base())
-            n1 = f"sdlc-tidy: nothing to tidy on feature/x (no fixup! commits after {base})"
+            n1 = f"git-fold-fixups: nothing to tidy on feature/x (no fixup! commits after {base})"
             before = repo.before()
             for args in (["x"], ["x", "--show"]):
                 with self.subTest(args=args):
@@ -507,7 +507,7 @@ class Prechecks(TidyCase):
                 out = repo.tidy(*args)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(out.stdout.splitlines(),
-                                 [f"sdlc-tidy: nothing to tidy on feature/x (no fixup! commits after {base})"])
+                                 [f"git-fold-fixups: nothing to tidy on feature/x (no fixup! commits after {base})"])
 
     def test_rerun_after_success_says_nothing_to_tidy(self):  # Covers: R4, R5, E5
         with TidyRepo() as repo:
@@ -574,7 +574,7 @@ class Prechecks(TidyCase):
                 with self.subTest("--show notes the clash"):
                     out = repo.tidy("x", "--show")
                     self.assertEqual(out.returncode, 0, out.stderr)
-                    self.assertIn(f"  note: tag {TAG} cannot be created ({ref} exists); sdlc-tidy x would refuse",
+                    self.assertIn(f"  note: tag {TAG} cannot be created ({ref} exists); git-fold-fixups x would refuse",
                                   out.stdout.splitlines())
                     self.assertEqual(repo.snapshot(), before)
                 with self.subTest("the tidy refuses before the rewrite and the tests"):
@@ -642,7 +642,7 @@ class Prechecks(TidyCase):
             before = repo.before()
             out = repo.tidy("x", "--show", "--test-cmd", "")
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+            self.assertEqual(out.stdout.splitlines()[0], "git-fold-fixups: preview for feature/x; nothing changed")
             self.assertEqual(repo.snapshot(), before)
             self.assertFalse(repo.tag_exists())
         with self.subTest("a file with only blank and # lines"), \
@@ -672,7 +672,7 @@ class Prechecks(TidyCase):
             before = repo.before()
             out = repo.tidy("x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+            self.assertEqual(out.stdout.splitlines()[0], "git-fold-fixups: preview for feature/x; nothing changed")
             self.assertEqual(repo.snapshot(), before)
         # A1: a path that is not a regular file is M30, no longer M11, and is never opened
         def ignored_folder(repo):
@@ -945,7 +945,7 @@ class Tidy(TidyCase):
             self.assertEqual(repo.git("status", "--porcelain", "--untracked-files=all"), "")
             self.assertEqual(repo.worktrees(), 1)
             self.assertEqual(repo.leftover_temp_dirs(), [])
-            self.assertEqual(repo.git("log", "-g", "-1", "--format=%gs", "refs/heads/feature/x"), "sdlc-tidy x")
+            self.assertEqual(repo.git("log", "-g", "-1", "--format=%gs", "refs/heads/feature/x"), "git-fold-fixups x")
             refs_after = repo.git("for-each-ref", "--format=%(refname) %(objectname)").splitlines()
             others = lambda refs: [r for r in refs if not r.startswith(("refs/heads/feature/x ", f"refs/tags/{TAG} "))]
             self.assertEqual(others(refs_after), others(refs_before))
@@ -1024,14 +1024,14 @@ class Tidy(TidyCase):
         with TidyRepo() as repo:
             standard(repo)
             wt_file = os.path.join(repo.tmp, "wt")
-            cmd = ("wt=$(git worktree list --porcelain | sed -n 's/^worktree //p' | grep sdlc-tidy-); "
+            cmd = ("wt=$(git worktree list --porcelain | sed -n 's/^worktree //p' | grep git-fold-fixups-); "
                    f"printf '%s\\n' \"$wt\" > {shlex.quote(wt_file)}; "
                    "git worktree lock --reason test \"$wt\"; exit 1")
             before = repo.before()
             self.assertRefused(repo.tidy("x", "--test-cmd", cmd), "tests failed", repo, before)
             with open(wt_file, encoding="utf-8") as f:
                 wt = f.read().strip()
-            self.assertIn("sdlc-tidy-", wt, "fixture: the test command did not find the temporary worktree")
+            self.assertIn("git-fold-fixups-", wt, "fixture: the test command did not find the temporary worktree")
             self.assertFalse(os.path.exists(wt), wt)
             self.assertEqual(repo.worktrees(), 1)
             admin = os.path.join(repo.dir, ".git", "worktrees")
@@ -1240,7 +1240,7 @@ class Summary(TidyCase):
             new = repo.commits("main..feature/x")
             s = repo.short
             lines = out.stdout.splitlines()
-            self.assertEqual(lines[0], f"sdlc-tidy: tidied feature/x; raw history kept as {TAG}")
+            self.assertEqual(lines[0], f"git-fold-fixups: tidied feature/x; raw history kept as {TAG}")
             self.assertEqual(lines[1], "")
             graph = graph_lines(out.stdout)
             self.assertTrue(graph and all(l.startswith("  ") for l in graph), graph)
@@ -1263,7 +1263,7 @@ class Summary(TidyCase):
                 # A2 (R28): fully qualified refs, and the log command ends with --
                 f"  see it again:  git log --graph --oneline --boundary {base}..refs/heads/feature/x "
                 f"{base}..refs/tags/{TAG} --",
-                "                 ~/.claude/bin/sdlc-tidy x --show",  # A3: the installed path
+                "                 ~/.claude/bin/git-fold-fixups x --show",  # A3: the installed path
                 f"  undo:          git reset --hard refs/tags/{TAG}",
                 # followups-guard-tidy R18: no remote-tracking branch, so a plain push to the remote branch
                 "  push (yours):  git push origin refs/heads/feature/x:refs/heads/feature/x",
@@ -1475,8 +1475,8 @@ class Summary(TidyCase):
             out = repo.tidy(slug, "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
             run_it = [l for l in out.stdout.splitlines() if l.startswith("  run it:")]
-            self.assertEqual(run_it, [f"  run it:        ~/.claude/bin/sdlc-tidy {q(slug)}"])
-            self.assertEqual(shlex.split(run_it[0][len("  run it:        "):]), ["~/.claude/bin/sdlc-tidy", slug])
+            self.assertEqual(run_it, [f"  run it:        ~/.claude/bin/git-fold-fixups {q(slug)}"])
+            self.assertEqual(shlex.split(run_it[0][len("  run it:        "):]), ["~/.claude/bin/git-fold-fixups", slug])
             # the summary
             out = self.assertTidied(repo.tidy(slug))
             b = repo.short(repo.merge_base())
@@ -1485,7 +1485,7 @@ class Summary(TidyCase):
             self.assertEqual(lines[see:], [
                 f"  see it again:  git log --graph --oneline --boundary {q(f'{b}..refs/heads/{branch}')} "
                 f"{q(f'{b}..refs/tags/{tag}')} --",
-                f"                 ~/.claude/bin/sdlc-tidy {q(slug)} --show",
+                f"                 ~/.claude/bin/git-fold-fixups {q(slug)} --show",
                 f"  undo:          git reset --hard {q(f'refs/tags/{tag}')}",
                 f"  push (yours):  git push {q(remote)} {q(f'refs/heads/{branch}:refs/heads/{branch}')}",
                 "",
@@ -1500,7 +1500,7 @@ class Summary(TidyCase):
             view_trail = words(lines[see + 8])
             self.assertEqual(see_again, ["git", "log", "--graph", "--oneline", "--boundary",
                                          f"{b}..refs/heads/{branch}", f"{b}..refs/tags/{tag}", "--"])
-            self.assertEqual(words(lines[see + 1]), ["~/.claude/bin/sdlc-tidy", slug, "--show"])
+            self.assertEqual(words(lines[see + 1]), ["~/.claude/bin/git-fold-fixups", slug, "--show"])
             self.assertEqual(words(lines[see + 2]), ["git", "reset", "--hard", f"refs/tags/{tag}"])
             self.assertEqual(words(lines[see + 3]), ["git", "push", remote, f"refs/heads/{branch}:refs/heads/{branch}"])
             self.assertEqual(words(lines[see + 6]), ["git", "push", remote, f"refs/tags/{tag}"])
@@ -1514,7 +1514,7 @@ class Summary(TidyCase):
             out = repo.tidy(slug, "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
             lines = out.stdout.splitlines()
-            self.assertIn(f"                 ~/.claude/bin/sdlc-tidy {q(slug)} --show", lines)
+            self.assertIn(f"                 ~/.claude/bin/git-fold-fixups {q(slug)} --show", lines)
             self.assertIn(f"  raw tag:       not checked (--show stays offline); {tag} may exist only in this clone",
                           lines)
             self.assertIn(f"  keep it:       git push {q(remote)} {q(f'refs/tags/{tag}')}", lines)
@@ -1522,10 +1522,10 @@ class Summary(TidyCase):
     # Covers: R19, E25 (followups-guard-tidy; A1: a case added; A2: a relative value is made absolute; A3: the guard
     # check runs with the same CLAUDE_CONFIG_DIR, HOME and current folder)
     def test_printed_path_follows_claude_config_dir(self):
-        cases = ((None, "~/.claude/bin/sdlc-tidy"), ("", "~/.claude/bin/sdlc-tidy"),
-                 ("/home/u/.config/claude", "/home/u/.config/claude/bin/sdlc-tidy"), ("/x/", "/x/bin/sdlc-tidy"),
-                 ("/a b/cfg", "'/a b/cfg/bin/sdlc-tidy'"),
-                 ("cfg", None),  # A2: made absolute against the folder sdlc-tidy runs in (repo.dir)
+        cases = ((None, "~/.claude/bin/git-fold-fixups"), ("", "~/.claude/bin/git-fold-fixups"),
+                 ("/home/u/.config/claude", "/home/u/.config/claude/bin/git-fold-fixups"), ("/x/", "/x/bin/git-fold-fixups"),
+                 ("/a b/cfg", "'/a b/cfg/bin/git-fold-fixups'"),
+                 ("cfg", None),  # A2: made absolute against the folder git-fold-fixups runs in (repo.dir)
                  ("~/cfg", None))  # A1: ~ is expanded with HOME; the expected path depends on the repo
         for value, printed in cases:
             with self.subTest(CLAUDE_CONFIG_DIR=value), TidyRepo() as repo:
@@ -1533,10 +1533,10 @@ class Summary(TidyCase):
                 env = {} if value is None else {"CLAUDE_CONFIG_DIR": value}
                 home = os.path.join(repo.tmp, "home")
                 if value == "cfg":
-                    printed = q(os.path.join(repo.dir, "cfg", "bin", "sdlc-tidy"))
+                    printed = q(os.path.join(repo.dir, "cfg", "bin", "git-fold-fixups"))
                 if value == "~/cfg":
                     env["HOME"] = home
-                    printed = q(os.path.join(home, "cfg", "bin", "sdlc-tidy"))
+                    printed = q(os.path.join(home, "cfg", "bin", "git-fold-fixups"))
                 out = repo.tidy("x", "--show", env=env)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertIn(f"  run it:        {printed} x", out.stdout.splitlines())
@@ -1544,7 +1544,7 @@ class Summary(TidyCase):
                 see_again = f"                 {printed} x --show"
                 self.assertIn(see_again, out.stdout.splitlines())
                 if "'" not in printed:  # a path made of the guard's --show characters passes its show_run
-                    # A3 (R19): with the guard's environment and current folder the same as sdlc-tidy's
+                    # A3 (R19): with the guard's environment and current folder the same as git-fold-fixups's
                     with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": value or "", "HOME": home}):
                         if not value:
                             del os.environ["CLAUDE_CONFIG_DIR"]
@@ -1564,13 +1564,13 @@ class Summary(TidyCase):
             raw = repo.sha("HEAD")
             out = repo.tidy("x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for tests; nothing changed")
+            self.assertEqual(out.stdout.splitlines()[0], "git-fold-fixups: preview for tests; nothing changed")
             self.assertIn(repo.short(raw), "\n".join(graph_lines(out.stdout)))
             out = self.assertTidied(repo.tidy("x"))
             self.assertNotIn("ambiguous argument", out.stderr)
             self.assertNotIn("warning", out.stderr)
             lines = out.stdout.splitlines()
-            self.assertEqual(lines[0], f"sdlc-tidy: tidied tests; raw history kept as {TAG}")
+            self.assertEqual(lines[0], f"git-fold-fixups: tidied tests; raw history kept as {TAG}")
             new_tip = repo.sha("refs/heads/tests")
             self.assertNotEqual(new_tip, raw)
             graph = "\n".join(graph_lines(out.stdout))
@@ -1585,7 +1585,7 @@ class Summary(TidyCase):
             self.assertNotIn("ambiguous argument", ran.stderr)
             out = repo.tidy("x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.splitlines()[0], f"sdlc-tidy: tests next to {TAG}; nothing changed")
+            self.assertEqual(out.stdout.splitlines()[0], f"git-fold-fixups: tests next to {TAG}; nothing changed")
             self.assertIn(f"  final files identical to {TAG} ✓", out.stdout.splitlines())
 
     def test_printed_commands_repeat_base_and_allow_mixed(self):  # Covers: R18, R19, E36
@@ -1602,13 +1602,13 @@ class Summary(TidyCase):
             standard(repo)
             out = repo.tidy("x", "--show", *flags)
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(run_it(out.stdout), ["  run it:        ~/.claude/bin/sdlc-tidy x --base main --allow-mixed"])
-            expected = "                 ~/.claude/bin/sdlc-tidy x --show --base main --allow-mixed"
+            self.assertEqual(run_it(out.stdout), ["  run it:        ~/.claude/bin/git-fold-fixups x --base main --allow-mixed"])
+            expected = "                 ~/.claude/bin/git-fold-fixups x --show --base main --allow-mixed"
             out = self.assertTidied(repo.tidy("x", *flags))
             self.assertEqual(see_again_second_line(out.stdout), expected)
             out = repo.tidy("x", "--show", *flags)  # the after-view
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.splitlines()[0], f"sdlc-tidy: feature/x next to {TAG}; nothing changed")
+            self.assertEqual(out.stdout.splitlines()[0], f"git-fold-fixups: feature/x next to {TAG}; nothing changed")
             self.assertEqual(see_again_second_line(out.stdout), expected)
         with self.subTest("defaulted base: no --base printed"), TidyRepo() as repo:
             standard(repo)
@@ -1618,7 +1618,7 @@ class Summary(TidyCase):
             self.assertNotIn("--base", run_it(out.stdout)[0])
             out = self.assertTidied(repo.tidy("x"))
             self.assertNotIn("--base", see_again_second_line(out.stdout))
-            self.assertEqual(see_again_second_line(out.stdout), "                 ~/.claude/bin/sdlc-tidy x --show")
+            self.assertEqual(see_again_second_line(out.stdout), "                 ~/.claude/bin/git-fold-fixups x --show")
 
     def test_summary_failure_after_the_update_is_a_warning(self):  # Covers: R26, E25
         with TidyRepo() as repo:
@@ -1633,7 +1633,7 @@ class Summary(TidyCase):
             finally:
                 os.close(write_end)
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertIn("sdlc-tidy: warning: the tidy is done, but the summary failed:", out.stderr)
+            self.assertIn("git-fold-fixups: warning: the tidy is done, but the summary failed:", out.stderr)
             self.assertNotIn("refused", out.stderr)
             self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
             self.assertNotEqual(repo.sha("refs/heads/feature/x"), raw)
@@ -1672,7 +1672,7 @@ class Show(TidyCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             s = repo.short
             lines = out.stdout.splitlines()
-            self.assertEqual(lines[0], "sdlc-tidy: preview for feature/x; nothing changed")
+            self.assertEqual(lines[0], "git-fold-fixups: preview for feature/x; nothing changed")
             self.assertEqual(lines[1], "")
             graph = "\n".join(graph_lines(out.stdout))
             for key in ("A", "B", "C", "D", "FA", "FB", "FC"):  # the preview is never shortened
@@ -1685,8 +1685,8 @@ class Show(TidyCase):
                 f"    {s(c['C'])} + {s(c['FC'])}  Implement x",
                 f"    {s(c['D'])}  Document x",
             ])
-            self.assertIn("  run it:        ~/.claude/bin/sdlc-tidy x", lines)  # A3: exactly this line
-            self.assertFalse(any(l.startswith("  run it:") and l != "  run it:        ~/.claude/bin/sdlc-tidy x"
+            self.assertIn("  run it:        ~/.claude/bin/git-fold-fixups x", lines)  # A3: exactly this line
+            self.assertFalse(any(l.startswith("  run it:") and l != "  run it:        ~/.claude/bin/git-fold-fixups x"
                                  for l in lines), lines)
             self.assertNotIn("note:", out.stdout)
             self.assertEqual(repo.snapshot(), before)
@@ -1699,7 +1699,7 @@ class Show(TidyCase):
             standard(repo)
             out = repo.tidy("x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+            self.assertEqual(out.stdout.splitlines()[0], "git-fold-fixups: preview for feature/x; nothing changed")
 
     def test_preview_runs_the_prechecks(self):  # Covers: R19 (R2-R3 still apply)
         with TidyRepo(feature=None) as repo:
@@ -1717,8 +1717,8 @@ class Show(TidyCase):
             out = repo.tidy("x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
             lines = out.stdout.splitlines()
-            self.assertEqual(lines[0], "sdlc-tidy: preview for feature/x; nothing changed")
-            self.assertIn(f"  note: tag {TAG} already exists; sdlc-tidy x would refuse", lines)
+            self.assertEqual(lines[0], "git-fold-fixups: preview for feature/x; nothing changed")
+            self.assertIn(f"  note: tag {TAG} already exists; git-fold-fixups x would refuse", lines)
             self.assertEqual(repo.snapshot(), before)
 
     def test_preview_refuses_like_tidy(self):  # Covers: R19, R9
@@ -1738,7 +1738,7 @@ class Show(TidyCase):
             out = repo.tidy("x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
             lines = out.stdout.splitlines()
-            self.assertEqual(lines[0], f"sdlc-tidy: feature/x next to {TAG}; nothing changed")
+            self.assertEqual(lines[0], f"git-fold-fixups: feature/x next to {TAG}; nothing changed")
             self.assertIn("  7 commits → 4", lines)
             self.assertIn(f"  final files identical to {TAG} ✓", lines)
             self.assertIn("  tests: not run (--show)", lines)
@@ -1771,7 +1771,7 @@ class Show(TidyCase):
                 with self.subTest(args=args):
                     out = repo.tidy("x", *args)
                     self.assertEqual(out.returncode, 0, out.stderr)
-                    self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+                    self.assertEqual(out.stdout.splitlines()[0], "git-fold-fixups: preview for feature/x; nothing changed")
                     self.assertFalse(os.path.exists(ran))
                     self.assertNotIn(PROGRESS, out.stderr)
                     self.assertEqual(repo.snapshot(), before)
@@ -1791,7 +1791,7 @@ class RemoteCheck(TidyCase):
         """The refs moved as for any tidy; the check never refused, warned or changed the exit code (R15)."""
         if out is not None:
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertNotIn("sdlc-tidy: warning", out.stderr)
+            self.assertNotIn("git-fold-fixups: warning", out.stderr)
             self.assertNotIn("refused", out.stderr)
         self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
         self.assertNotEqual(repo.sha("refs/heads/feature/x"), raw)
@@ -1919,7 +1919,7 @@ class RemoteCheck(TidyCase):
             elapsed = time.monotonic() - start
             self.assertTidied(out)
             self.assertTrue(os.path.exists(marker), "the remote was never asked")
-            self.assertGreaterEqual(elapsed, 9.5, "sdlc-tidy gave up before 10 s")
+            self.assertGreaterEqual(elapsed, 9.5, "git-fold-fixups gave up before 10 s")
             self.assertLess(elapsed, 30)
             status = f"could not check origin; {TAG} may exist only in this clone"
             self.assertEqual(out.stdout.splitlines()[-5:], raw_tag_block(status, "origin", repo.short(repo.merge_base())))
@@ -2011,7 +2011,7 @@ class RemoteCheck(TidyCase):
             out = repo.tidy(*args, timeout=60)
             self.assertLess(time.monotonic() - start, 5, f"{args}: took too long")
             self.assertFalse(os.path.exists(marker), f"{args}: the remote was asked")
-            self.assertNotIn("sdlc-tidy: checking whether", out.stderr)
+            self.assertNotIn("git-fold-fixups: checking whether", out.stderr)
             return out
 
         with self.subTest("--show (preview)"), TidyRepo() as repo:
@@ -2019,7 +2019,7 @@ class RemoteCheck(TidyCase):
             marker = hanging_remote(repo)
             out = run_offline(repo, marker, "x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+            self.assertEqual(out.stdout.splitlines()[0], "git-fold-fixups: preview for feature/x; nothing changed")
         with self.subTest("--show (after-view)"), TidyRepo() as repo:
             standard(repo)
             self.assertTidied(repo.tidy("x"))  # no remote yet: the check fails at once
@@ -2027,7 +2027,7 @@ class RemoteCheck(TidyCase):
             out = run_offline(repo, marker, "x", "--show")
             self.assertEqual(out.returncode, 0, out.stderr)
             lines = out.stdout.splitlines()
-            self.assertEqual(lines[0], f"sdlc-tidy: feature/x next to {TAG}; nothing changed")
+            self.assertEqual(lines[0], f"git-fold-fixups: feature/x next to {TAG}; nothing changed")
             self.assertEqual(lines[-5:], raw_tag_block(f"not checked (--show stays offline); {TAG} may exist only in "
                                                        "this clone", "origin", repo.short(repo.merge_base())))
         with self.subTest("a refusal (M10, dirty tree)"), TidyRepo() as repo:
@@ -2070,8 +2070,8 @@ class Docs(unittest.TestCase):
     def test_pipeline_has_the_tidy_step(self):  # Covers: R23; followups-guard-tidy R13
         text = self.read("PIPELINE.md")
         feature = section(text, "### Feature pipeline")
-        self.assertIn("~/.claude/bin/sdlc-tidy <feature-slug> --show", feature)
-        run = re.search(r"~/\.claude/bin/sdlc-tidy <feature-slug>(?! --show)", feature)
+        self.assertIn("~/.claude/bin/git-fold-fixups <feature-slug> --show", feature)
+        run = re.search(r"~/\.claude/bin/git-fold-fixups <feature-slug>(?! --show)", feature)
         self.assertTrue(run, "the feature pipeline has no tidy run (only --show)")
         self.assertLess(feature.index("GATE 3"), run.start(), "the tidy step must come after gate 3")
         self.assertIn("the tidy as in feature step 8", section(text, "### Bug pipeline"))
@@ -2095,7 +2095,7 @@ class Docs(unittest.TestCase):
         for phrase in ("no network command except one read-only `git ls-remote` at the end of a successful tidy",
                        "`--show` and refusals never touch the network",
                        "pins the lease to the remote-tracking commit",
-                       "`$CLAUDE_CONFIG_DIR/bin/sdlc-tidy`",
+                       "`$CLAUDE_CONFIG_DIR/bin/git-fold-fixups`",
                        "undo stops working",
                        "the remote has a different tag of that name",
                        "keep it: git push origin refs/tags/sdlc/x/raw",
@@ -2118,12 +2118,12 @@ class Docs(unittest.TestCase):
         text = self.read("README.md")
         self.assertIn("## Tidy the history", text.splitlines())
         self.assertTrue("sdlc/<slug>/raw" in text or "sdlc/#lt;slug#gt;/raw" in text)
-        self.assertIn("~/.claude/bin/sdlc-runs", text)
+        self.assertIn("~/.claude/bin/pipeline-runs", text)
         self.assertIn("git rebase", text)
         diagram = text[text.index("```mermaid"):]
         diagram = diagram[:diagram.index("```", 3)]
-        self.assertIn("sdlc-tidy", diagram)
-        self.assertIn("sdlc-tidy", section(text, "## Design rules"))
+        self.assertIn("git-fold-fixups", diagram)
+        self.assertIn("git-fold-fixups", section(text, "## Design rules"))
         hooks = section(text, "## Hooks and run log")
         self.assertIn("git rebase", hooks)
         self.assertIn("--show", hooks)

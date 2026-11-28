@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show the sdlc run log: one row per finished stage, grouped by session, with totals.
 
-Usage: sdlc-runs [project] [--last N]
+Usage: pipeline-runs [project] [--last N]
   project  the project folder name (default: the current folder's name)
   --last N show only the last N sessions (default 5)
 """

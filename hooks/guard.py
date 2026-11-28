@@ -7,9 +7,9 @@ Rules:
   1. No sdlc agent may push, open or merge a pull request.
   2. No sdlc agent may commit on main or master.
   3. sdlc-implementer may not edit test files or the spec (it reports test disputes instead).
-  4. No sdlc agent may rebase, pull, or run sdlc-tidy, except a plain `sdlc-tidy <slug> --show`. A strict word
-     rule: a command that mentions rebase, sdlc-tidy or git pull is denied unless it is a plain read-only
-     command or a plain --show run.
+  4. No sdlc agent may rebase, pull, or run git-fold-fixups, except a plain `git-fold-fixups <slug> --show`. A strict word
+     rule: a command that mentions rebase, fold-fixups (so also `git fold-fixups`), the old name sdlc-tidy, or git
+     pull is denied unless it is a plain read-only command or a plain --show run.
   5. Only sdlc-api-contract may commit (rule 2 still applies to it). Every other sdlc agent leaves its changes in
      the working tree for the orchestrator. A plain read-only command that only mentions `git commit` passes, as in
      rule 4. Checked after rule 2 and before rule 4.
@@ -18,8 +18,10 @@ Rules:
   the text with only quotes and backslashes removed. A command that has the word push or commit, or the words
   gh ... pr ... create/merge/new, or gh ... api ... pulls, is denied unless it is a plain read-only command or a
   plain --show run whose --base value does not hold the word. They parse no git options.
-  A --show run counts only with the installed script as its program: sdlc-tidy, ~/.claude/bin/sdlc-tidy,
-  $HOME/.claude/bin/sdlc-tidy, or $CLAUDE_CONFIG_DIR/bin/sdlc-tidy.
+  A --show run counts only with the installed script as its program, written as git-fold-fixups,
+  ~/.claude/bin/git-fold-fixups, or the absolute path of $HOME/.claude/bin/git-fold-fixups or of
+  $CLAUDE_CONFIG_DIR/bin/git-fold-fixups (expanded: a literal $ does not pass). `git fold-fixups` (two words) and
+  the old name sdlc-tidy never count as a --show run.
   Fail closed: an unusable .sdlc/test-paths denies every sdlc-implementer edit, and any other error while checking
   an sdlc agent's call denies that call.
 
@@ -114,7 +116,7 @@ def current_branch(cwd):
         return ""
 
 
-RULE4_WORDS = ("rebase", "sdlc-tidy", "git-pull")
+RULE4_WORDS = ("rebase", "fold-fixups", "sdlc-tidy", "git-pull")  # fold-fixups also covers `git fold-fixups`
 GIT_NAME = re.compile(r"\bgit\b")
 PULL_WORD = re.compile(r"\bpull\b")
 QUOTES = {ord(c): None for c in "'\"\\"}
@@ -157,7 +159,7 @@ def word_texts(command):
 
 
 def rule4_violation(command):
-    """Rule 4: True if the command could rebase, pull, or run sdlc-tidy other than a plain --show run."""
+    """Rule 4: True if the command could rebase, pull, or run git-fold-fixups other than a plain --show run."""
     texts = word_texts(command)
     if not any(any(word in text for word in RULE4_WORDS) or git_then_pull(text) for text in texts):
         return False
@@ -187,17 +189,17 @@ def read_only_use(command):
 
 def show_scripts():
     """A3: the program words a --show run may use, compared as exact strings. Read at each call, so the guard
-    follows the HOME and CLAUDE_CONFIG_DIR it runs with, as sdlc-tidy's printed path does."""
-    scripts = {"sdlc-tidy", "~/.claude/bin/sdlc-tidy",
-               os.path.join(os.path.expanduser("~"), ".claude", "bin", "sdlc-tidy")}
+    follows the HOME and CLAUDE_CONFIG_DIR it runs with, as git-fold-fixups's printed path does."""
+    scripts = {"git-fold-fixups", "~/.claude/bin/git-fold-fixups",
+               os.path.join(os.path.expanduser("~"), ".claude", "bin", "git-fold-fixups")}
     config = os.environ.get("CLAUDE_CONFIG_DIR")
     if config:
-        scripts.add(os.path.join(os.path.abspath(os.path.expanduser(config)), "bin", "sdlc-tidy"))
+        scripts.add(os.path.join(os.path.abspath(os.path.expanduser(config)), "bin", "git-fold-fixups"))
     return scripts
 
 
 def show_parts(command):
-    """Exception (b): exactly one plain `sdlc-tidy <slug> --show` run of the installed script, optional --base <ref>
+    """Exception (b): exactly one plain `git-fold-fixups <slug> --show` run of the installed script, optional --base <ref>
     and --allow-mixed. Returns (slug, base), with base "" when no --base is given, or None."""
     command = command.strip()
     if not SHOW_CHARS.fullmatch(command):
@@ -296,8 +298,8 @@ def check(data):
                 deny(f"{agent} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
                      "Leave your changes in the working tree and report.")
         if rule4_violation(command):
-            deny(f"{agent} may not rebase, pull, or run sdlc-tidy other than a plain `sdlc-tidy <slug> --show`. A command "
-                 "that mentions rebase, sdlc-tidy or git pull passes only as a plain read-only command (cat, grep, "
+            deny(f"{agent} may not rebase, pull, or run git-fold-fixups other than a plain `git-fold-fixups <slug> --show`. A command "
+                 "that mentions rebase, git-fold-fixups or git pull passes only as a plain read-only command (cat, grep, "
                  "git log/show/diff/status/blame, ...). Stop and report: the orchestrator does this at the final gate.")
         return
 

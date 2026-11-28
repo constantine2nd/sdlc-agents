@@ -15,42 +15,74 @@ made this way.
 
 ```mermaid
 flowchart TD
-    R([Request]) --> A[sdlc-analyst<br/>draft R# / E# + questions]
+    R([Request]) --> A[sdlc-analyst<br/>draft R# / E#, related specs, questions]
     A --> G1{{Gate 1<br/>answers}}
     G1 --> S[sdlc-spec-writer<br/>docs/specs/#lt;slug#gt;.md]
-    S --> G2{{Gate 2<br/>spec approved}}
+    S --> G2{{Gate 2<br/>spec or amendment approved}}
+    G2 --> I[sdlc-implementer<br/>never tests or the spec]
     G2 --> T[sdlc-test-writer<br/>tests fail for the right reason]
-    G2 --> I[sdlc-implementer<br/>production code only]
     T --> RUN[run the tests]
     I --> RUN
     RUN --> RV[sdlc-reviewer<br/>every R# in code, every E# in a test]
     RUN --> CR[/code-review/]
     RV --> FIX{PASS?}
     CR --> FIX
-    FIX -- "no: one fix round" --> I
-    FIX -- "still no" --> STOP([stop, show the person])
     FIX -- yes --> D[sdlc-doc-writer]
     D --> G3{{Gate 3<br/>person reviews}}
-    G3 -- OK --> TD[sdlc-tidy<br/>fold the fixups, keep sdlc/#lt;slug#gt;/raw]
+    G3 -- OK --> TD[git-fold-fixups<br/>fold the fixups, keep sdlc/#lt;slug#gt;/raw]
     TD --> P([person pushes, opens the PR])
+    FIX -- "still failing after the fix round" --> STOP([stop, the person decides])
+    FIX -. "code bug" .-> I
+    FIX -. "spec gap: amendment" .-> S
+    FIX -. "scope change: delta" .-> A
 ```
 
-[PIPELINE.md](PIPELINE.md) is the orchestration, written as instructions to the main Claude Code session (it lives in
-`~/.claude/CLAUDE.md`). Each agent is one file in [agents/](agents/).
+After each stage the orchestrator commits its files (`spec:`, `tests:`, `feat:`, `docs: <slug>`), and every later
+change is a fixup of its role's commit. The fix round goes back to where the problem is: the implementer for a code
+bug, the spec writer for an amendment (then the tests and code again), the analyst when the scope changes (it
+returns only the delta, and the person answers at a gate). A change after merge is a new request and a new run.
+
+[PIPELINE.md](PIPELINE.md) is the orchestration, written as instructions to the main Claude Code session
+(`~/.claude/CLAUDE.md` imports it). Each agent is one file in [agents/](agents/).
+
+## Roles
+
+| Role | Who | Decides / does |
+|---|---|---|
+| **Product owner** | the person | What is built and whether it is accepted: the answers at gate 1, the spec at gate 2, the result at gate 3, and every stop. Pushes and merges. |
+| **Orchestrator** (delivery manager) | the main Claude Code session | How the work flows: which agent runs next, what it is told, where a finding goes, when to stop. Commits, checks the agents' claims, keeps the record. |
+| **The team** | the sdlc agents | One job each, knowing only its brief. Feedback goes up through the orchestrator, decisions come down through it; agents don't see each other's work. |
+
+The orchestrator has four rules of its own, because no hook watches the main session:
+
+1. **Route, verify and commit; don't produce.** During a run it changes no code, tests, specs or docs itself; the
+   agent whose role it is does. It edits directly only when the person asks.
+2. **Verify before committing or showing.** It checks each claim against the files (the spec edit is really there,
+   the changed files are the reported ones, the tests pass), reproduces security findings, and compares a changed
+   guard with the base branch's.
+3. **Quote at gates.** Key claims, numbers and verdicts word for word, and what was left out.
+4. **State lives in files.** Decisions, amendments, known issues and process notes go into the spec, the commits
+   or the run log, so a run can be resumed without the conversation.
+
+At gate 3 it also holds a **retro**: process notes per agent (guard denials, work-arounds, claims that turned out
+false, extra rounds, costly stages from the run log). Each one the person keeps becomes a known issue in the spec,
+so the pipeline's own fixes come through the pipeline.
 
 ## Design rules
 
 | Rule | How it is done here |
 |---|---|
 | **The checker is never the producer** | The test writer works from the spec alone; the implementer cannot edit tests or the spec (a hook denies it) and reports the dispute instead; the reviewer is a separate agent that traces every R# to code and every E# to a test. |
-| **Hand-offs through files, not conversation** | Every stage gets the spec path and stable IDs (R1…, E1…), nothing else. Each agent sees only what it needs, and every step can be traced and resumed. |
+| **Hand-offs through files, not conversation** | From the spec on, every stage gets the spec path and stable IDs (R1…, E1…) plus the few facts it needs (the base branch, the test strategy path), not the conversation. The one hand-off that is not a file is the first: the analyst's draft and the person's answers at gate 1 go to the spec writer as written, and the spec records them. |
+| **Merged specs are a record** | During a run, a change is an amendment to the same spec. After merge, a change is a new request and a new spec, which names the older specs and IDs it changes; older specs are never edited. |
 | **Prove the test before the code** | New tests must fail for the right reason (missing feature, not a typo), checked against the base branch in a separate git worktree. Existing tests must still pass. |
 | **Deterministic checks first** | The test suite and an OpenAPI contract diff ([mms-api-check](skills/mms-api-check/)) run before any AI judgement; a breaking or stale contract is a FAIL. |
 | **Default FAIL** | The reviewer's verdict is FAIL if any R# is missing, any E# is untested, or any test fails. |
 | **Bounded loop** | One fix round with both review lists (spec review and /code-review) at once. A second failure stops the pipeline and goes to the person, no retries. |
 | **Parallel where it is safe** | When the spec fixes the interfaces, the test writer and the implementer run in parallel without reading each other's work. Spec review and code review run in parallel on the same commit. |
+| **Two reviews, two anchors** | sdlc-reviewer checks the code against the spec; /code-review looks for bugs with no spec in mind, so it also catches a bug the spec itself asked for. Both run before gate 3. /code-review's effort follows the risk: high for security, data, history or money, medium for other code, low for a small change, skipped when only the spec or docs change. |
 | **A person decides** | Gates after the analyst, after the spec, after each debugging step and at the end. Gates 1 and 2 may go ahead on the analyst's recommendations unless a question touches money, data loss, privacy or security. |
-| **Clean history, raw kept** | The agents never commit; the orchestrator does, one commit per stage with a fixed subject (`spec: <slug>`, `tests: <slug>`, `feat: <slug>` or `fix: <slug>`, `docs: <slug>`), and every later correction as a `git commit --fixup` of that role's stage commit. At the end, after the person's OK, `sdlc-tidy` folds the fixups into the commits they fix. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |
+| **Clean history, raw kept** | The agents never commit; the orchestrator does, one commit per stage with a fixed subject (`spec: <slug>`, `tests: <slug>`, `feat: <slug>` or `fix: <slug>`, `docs: <slug>`), and every later correction as a `git commit --fixup` of that role's stage commit. At the end, after the person's OK, `git-fold-fixups` folds the fixups into the commits they fix. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |
 | **Rules that must hold are hooks** | A `PreToolUse` hook denies, with a reason the agent sees: any push or pull request, a commit on main, a commit by any agent other than the one-off setup agent, and the implementer editing tests or the spec. It fails closed: a call it cannot check is denied. Rules a hook cannot see (the test writer touching production code) are checked by the reviewer, and the pipeline stops if one is broken. |
 | **Every stage leaves a record** | A stop hook appends one line per finished agent: model, start, end, tokens, verdict and summary. |
 | **Model per step** | Reading and writing docs on Sonnet; spec, tests, implementation, review and debugging on Opus, each with its own reasoning effort. |
@@ -60,7 +92,7 @@ flowchart TD
 
 | Agent | Job | Model / effort | Edit / Write tools |
 |---|---|---|---|
-| [sdlc-analyst](agents/sdlc-analyst.md) | Turns a rough request into draft requirements and the questions only the person can answer, checked against what the code already does | Sonnet / medium | none |
+| [sdlc-analyst](agents/sdlc-analyst.md) | Runs first for every request, small or large: draft requirements and edge cases, the related older specs, and the questions only the person can answer, checked against what the code already does | Sonnet / medium | none |
 | [sdlc-spec-writer](agents/sdlc-spec-writer.md) | Writes the spec with numbered requirements (R#) and edge cases (E#) | Opus / high | Write |
 | [sdlc-test-writer](agents/sdlc-test-writer.md) | Writes tests from the spec before the implementation exists; test files only | Opus / high | Edit, Write |
 | [sdlc-implementer](agents/sdlc-implementer.md) | Implements strictly from the spec until the tests pass; reports test disputes and spec gaps | Opus / medium | Edit, Write |
@@ -87,14 +119,14 @@ main session:
   `new`, `gh api … pulls` and a `git commit` on main or master. It denies `git commit` on any branch to every sdlc
   agent except sdlc-api-contract, the one-off setup agent outside the pipelines: the orchestrator commits each stage
   (`spec:`, `tests:`, `feat:`/`fix:`, `docs:`) and every later correction as a fixup. It also denies every sdlc agent
-  `git rebase`, every `git pull`, and any `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. These are
+  `git rebase`, every `git pull`, and any `git-fold-fixups` run other than a plain `git-fold-fixups <slug> --show`. These are
   strict word rules, not a shell parser. They read the command twice, with quotes and backslashes removed: once with
   line continuations and a `$` before a quote removed too, and once with every newline kept; a hit in either counts.
   A command that has the word `push`, `commit` (for the agents that may not commit, and on main or master), `rebase`
-  or `sdlc-tidy`, the word `git` followed later by `pull`, `gh` … `pr` … `create`/`merge`/`new`, or
+  or `git-fold-fixups`, the word `git` followed later by `pull`, `gh` … `pr` … `create`/`merge`/`new`, or
   `gh` … `api` … `pulls` is denied unless it is a plain read-only command (such as `cat`, `grep` or `git log`) or a
   plain `--show` run of the installed script. Over-blocking is on purpose: `git stash push`, `git commit-graph`, a
-  commit message that mentions push, rebase or sdlc-tidy, and a test run whose path or argument holds the word `push`
+  commit message that mentions push, rebase or git-fold-fixups, and a test run whose path or argument holds the word `push`
   or `commit` (`go test ./internal/push/...`) are denied too. It denies the implementer any edit to test files or
   `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …), which
   never match a Markdown (`.md`) file under the top-level `docs/` folder other than `docs/specs/`, so the implementer
@@ -107,7 +139,7 @@ main session:
   `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
   verdict and the first line of its report. It never blocks the agent from stopping.
 
-`~/.claude/bin/sdlc-runs` (installed by install.sh) prints the log per session with totals: the time and tokens each stage of a feature cost. Real output
+`~/.claude/bin/pipeline-runs` (installed by install.sh) prints the log per session with totals: the time and tokens each stage of a feature cost. Real output
 from the hook test:
 
 ```
@@ -121,7 +153,7 @@ The rules are tested in [tests/](tests/) (`python3 -m unittest discover -s tests
 
 ## Tidy the history
 
-[bin/sdlc-tidy](bin/sdlc-tidy) folds the `fixup!` commits on a feature branch (made with `git commit --fixup=<hash>`)
+[bin/git-fold-fixups](bin/git-fold-fixups) folds the `fixup!` commits on a feature branch (made with `git commit --fixup=<hash>`)
 into the commits they fix, so the branch reads as one commit per stage. It keeps the raw history as the tag
 `sdlc/<slug>/raw`. The rewrite happens in a temporary worktree; the branch moves, and the tag is made, in one atomic
 step, only after the folded files are checked to be identical to the raw branch and the tests pass. If any check fails,
@@ -129,7 +161,7 @@ it refuses and changes nothing. The orchestrator runs it at gate 3, after the pe
 `--show`.
 
 ```
-sdlc-tidy <slug> [--base REF] [--test-cmd CMD | --no-tests] [--timeout SECONDS] [--allow-mixed] [--show]
+git-fold-fixups <slug> [--base REF] [--test-cmd CMD | --no-tests] [--timeout SECONDS] [--allow-mixed] [--show]
 ```
 
 | Flag | Meaning |
@@ -145,7 +177,7 @@ sdlc-tidy <slug> [--base REF] [--test-cmd CMD | --no-tests] [--timeout SECONDS] 
 it: an untracked file makes the working tree dirty, and the tidy refuses a dirty tree.
 
 Exit codes: 0 after a tidy, and when there is nothing to tidy (no `fixup!` commits, or the branch is already tidied); 1 when it
-refuses (`sdlc-tidy: refused: <reason>` on stderr, nothing changed); 2 for a usage error (options must be spelled in full);
+refuses (`git-fold-fixups: refused: <reason>` on stderr, nothing changed); 2 for a usage error (options must be spelled in full);
 130 when interrupted (nothing changed). It also refuses if the tag already exists, the working tree is not clean, a fixup
 matches no single earlier commit, the branch has merge or `squash!`/`amend!` commits, or `.sdlc/test-cmd` or
 `.sdlc/test-paths` cannot be used (the refusal names the file, and the line for `.sdlc/test-paths`). With `--show`, the
@@ -154,7 +186,7 @@ test flags are checked but never used, and no test runs.
 After a tidy it prints:
 
 ```
-sdlc-tidy: tidied feature/x; raw history kept as sdlc/x/raw
+git-fold-fixups: tidied feature/x; raw history kept as sdlc/x/raw
 
   * c5ce833 (HEAD -> feature/x) Document x
   * fd4ff01 Implement x
@@ -177,7 +209,7 @@ sdlc-tidy: tidied feature/x; raw history kept as sdlc/x/raw
     c5ce833 ← 1e62a82  Document x
 
   see it again:  git log --graph --oneline --boundary 4ee37c2..refs/heads/feature/x 4ee37c2..refs/tags/sdlc/x/raw --
-                 ~/.claude/bin/sdlc-tidy x --show
+                 ~/.claude/bin/git-fold-fixups x --show
   undo:          git reset --hard refs/tags/sdlc/x/raw
   push (yours):  git push --force-with-lease=refs/heads/feature/x:4cc202c9e1b7a0d35f6c2e8b91d4a7f0c3e5b6d2 origin refs/heads/feature/x:refs/heads/feature/x
   note: origin/feature/x still has the raw history; the push above replaces it
@@ -192,8 +224,8 @@ To undo, run `git reset --hard refs/tags/sdlc/<slug>/raw`. It never pushes: the 
 person. The push line goes to the same branch name on the push remote, pins the lease to the remote-tracking commit
 (`--force-with-lease=refs/heads/<branch>:<sha>`), and is a plain push when there is no remote-tracking branch; if the
 branch tracks a differently named branch there (say `origin/main`), a note says so instead of pushing to it. Every
-name in a printed command is shell-quoted where it needs it, and the printed `sdlc-tidy` path is
-`$CLAUDE_CONFIG_DIR/bin/sdlc-tidy` (with `~` expanded and made absolute) when that variable is set, as install.sh
+name in a printed command is shell-quoted where it needs it, and the printed `git-fold-fixups` path is
+`$CLAUDE_CONFIG_DIR/bin/git-fold-fixups` (with `~` expanded and made absolute) when that variable is set, as install.sh
 uses it. It runs no network command except one read-only `git ls-remote` at the end of a successful tidy: it asks the
 push remote's push URL (`git remote get-url --push`), for at most 10 seconds and without prompting, whether it has
 the raw tag. A push remote given as a URL or a path is asked directly. If the tag exists only in this clone, or the
@@ -234,13 +266,13 @@ design the test suite
   written, without resolving symlinks, so an edit through a symlink (`docs/t` pointing at `../tests`) is not seen as
   a test edit. `.sdlc/test-paths` itself is not a test path, so the implementer may edit it. The reviewer's check and
   the person at the gate are the second line.
-- The rule that denies `rebase`, `pull` and `sdlc-tidy` is a word match, not a shell parser, so it can be got around: a
+- The rule that denies `rebase`, `pull` and `git-fold-fixups` is a word match, not a shell parser, so it can be got around: a
   word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, or a
-  glob that drops a letter. The `--show` exception accepts only `sdlc-tidy`, `~/.claude/bin/sdlc-tidy`
+  glob that drops a letter. The `--show` exception accepts only `git-fold-fixups`, `~/.claude/bin/git-fold-fixups`
   or the expanded absolute path (typed with a literal `$HOME` or `$CLAUDE_CONFIG_DIR` it is denied), and the whole
   command may contain only the characters `A-Z a-z 0-9 . _ / ~ ^ @ -` and spaces between words, so a path with
   `+ : , = %` or a space is not accepted. It trusts whatever file is there, so a file
-  the agent put on the `PATH` or over the installed script as `sdlc-tidy` still runs. The reviewer and the person at
+  the agent put on the `PATH` or over the installed script as `git-fold-fixups` still runs. The reviewer and the person at
   the gate are the second line here too.
 - The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
   word built at run time, an alias (`git ci`) or a script that commits or pushes without naming it, and commands
@@ -265,8 +297,8 @@ design the test suite
   the orchestrator's HEAD check are the backstops. Details:
   [docs/specs/followups-guard-tidy.md](docs/specs/followups-guard-tidy.md), "Still not caught", and
   [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues".
-- `sdlc-tidy`'s one network check leaves credential helpers and `SSH_ASKPASS` alone, so private remotes keep working,
-  but a graphical helper may still show a dialog during the check (at most 10 seconds). A printed `sdlc-tidy` path
+- `git-fold-fixups`'s one network check leaves credential helpers and `SSH_ASKPASS` alone, so private remotes keep working,
+  but a graphical helper may still show a dialog during the check (at most 10 seconds). A printed `git-fold-fixups` path
   that needs quoting (a `CLAUDE_CONFIG_DIR` with a space or another such character) does not pass the guard's
   `--show` exception, so an agent cannot run that `--show` line; the orchestrator can.
 - `CLAUDE_CONFIG_DIR` is not yet supported for the hooks: the agents' hook commands use

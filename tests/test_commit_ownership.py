@@ -8,7 +8,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:  # discover -s tests puts tests/ on sys.path; `-m unittest tests.test_commit_ownership` does not
     sys.path.insert(0, HERE)
-from test_tidy import TidyRepo, ENV, standard  # noqa: E402  (helpers only, no TestCase classes)
+from test_fold_fixups import TidyRepo, ENV, standard  # noqa: E402  (helpers only, no TestCase classes)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -213,7 +213,7 @@ class Pipeline(unittest.TestCase):
                 "other `*.md` files included",  # R28, E35 (A2)
                 "A file outside its agent's role broke that agent's rules",  # R16, R28, E22 (A2)
                 "`--allow-mixed`",  # R16, E22
-                "~/.claude/bin/sdlc-tidy <slug> --show",  # R17
+                "~/.claude/bin/git-fold-fixups <slug> --show",  # R17
                 "never use `--no-verify`",  # R18, E12
                 "the guard still denies it",  # R18, E10
                 # followups-guard-tidy R13, R7
@@ -340,7 +340,7 @@ class Readme(unittest.TestCase):
                        "`go test ./internal/push/...`",
                        # followups-guard-tidy A3 (R2 comment gap, R4)
                        "Still missed: a word split by a real continuation right after such a comment",
-                       "The `--show` exception accepts only `sdlc-tidy`, `~/.claude/bin/sdlc-tidy`"):
+                       "The `--show` exception accepts only `git-fold-fixups`, `~/.claude/bin/git-fold-fixups`"):
             self.assertIn(phrase, limits)
         for gone in ("Quoted values, git's own options and line continuations do not help",  # G3: false, see K2, K3
                      "it has no section titled",  # G3
@@ -353,7 +353,7 @@ class Readme(unittest.TestCase):
                      "so a backslash that ends a comment cannot hide the next line",  # followups-guard-tidy A3: overclaim
                      "(the `--show` exception trusts the name)"):  # followups-guard-tidy A3: exact paths now
             self.assertNotIn(gone, limits)
-        self.assertNotIn("Known issues in `sdlc-tidy`", text)  # followups-guard-tidy R12: the bullet is removed
+        self.assertNotIn("Known issues in `git-fold-fixups`", text)  # followups-guard-tidy R12: the bullet is removed
 
     def test_readme_lists_the_remaining_limits(self):  # Covers: R12 (followups-guard-tidy A1; A3: changed)
         limits = section(read("README.md"), "## What it does not do yet")
@@ -414,7 +414,7 @@ class ClashCheck(unittest.TestCase):
         self.assertEqual(found, [CLASH_CHECK], "PIPELINE.md must give the tag check exactly once, on one line")
         self.assertIn(CLASH_CHECK, section(text, "### Commits"))
         command = found[0].replace("<slug>", "x")
-        # (tag, whether sdlc-tidy refuses the slug x: M9 for sdlc/x/raw, M29 for the others)
+        # (tag, whether git-fold-fixups refuses the slug x: M9 for sdlc/x/raw, M29 for the others)
         cases = ((None, False), ("sdlc", True), ("sdlc/x", True), ("sdlc/x/raw", True), ("sdlc/x/raw/old", True),
                  ("sdlc/y/raw", False), ("sdlc/x/rawx", False), ("sdlcx", False), ("sdlc/x.y/raw", False),
                  ("sdlc/xx/raw", False))
@@ -431,7 +431,7 @@ class ClashCheck(unittest.TestCase):
                 tidy = repo.tidy("x", "--no-tests")
                 if clash:
                     self.assertEqual(tidy.returncode, 1, tidy.stdout + tidy.stderr)
-                    self.assertTrue(tidy.stderr.startswith("sdlc-tidy: refused: "), tidy.stderr)
+                    self.assertTrue(tidy.stderr.startswith("git-fold-fixups: refused: "), tidy.stderr)
                     self.assertTrue("already exists" in tidy.stderr or "cannot be created" in tidy.stderr, tidy.stderr)
                 else:
                     self.assertEqual(tidy.returncode, 0, tidy.stdout + tidy.stderr)
@@ -439,7 +439,7 @@ class ClashCheck(unittest.TestCase):
 
 
 class FixedSubjects(unittest.TestCase):
-    """R24: sdlc-tidy, unchanged, folds `git commit --fixup=<hash>` of the fixed-subject stage commits."""
+    """R24: git-fold-fixups, unchanged, folds `git commit --fixup=<hash>` of the fixed-subject stage commits."""
 
     def subjects(self, repo):
         return repo.git("log", "--format=%s", "main..HEAD", "--").splitlines()

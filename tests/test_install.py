@@ -21,13 +21,13 @@ class Install(unittest.TestCase):
             home = os.path.join(tmp, "home")
             os.makedirs(home)
             self.install(claude_dir, home)
-            for name in ("sdlc-tidy", "sdlc-runs"):
+            for name in ("git-fold-fixups", "pipeline-runs"):
                 link = os.path.join(claude_dir, "bin", name)
                 self.assertTrue(os.path.islink(link), f"{link} is not a symlink")
                 self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(ROOT, "bin", name)))
             again = self.install(claude_dir, home)
-            self.assertIn("  ok       bin/sdlc-tidy", again.stdout.splitlines())
-            self.assertIn("  ok       bin/sdlc-runs", again.stdout.splitlines())
+            self.assertIn("  ok       bin/git-fold-fixups", again.stdout.splitlines())
+            self.assertIn("  ok       bin/pipeline-runs", again.stdout.splitlines())
             self.assertEqual(os.listdir(home), [])  # nothing outside CLAUDE_CONFIG_DIR
 
 
