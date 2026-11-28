@@ -236,8 +236,10 @@ design the test suite
   the person at the gate are the second line.
 - The rule that denies `rebase`, `pull` and `sdlc-tidy` is a word match, not a shell parser, so it can be got around: a
   word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, or a
-  glob that drops a letter. The `--show` exception accepts only `sdlc-tidy`, `~/.claude/bin/sdlc-tidy`,
-  `$HOME/.claude/bin/sdlc-tidy` and `$CLAUDE_CONFIG_DIR/bin/sdlc-tidy`, and trusts whatever file is there, so a file
+  glob that drops a letter. The `--show` exception accepts only `sdlc-tidy`, `~/.claude/bin/sdlc-tidy`
+  or the expanded absolute path (typed with a literal `$HOME` or `$CLAUDE_CONFIG_DIR` it is denied), and the whole
+  command may contain only the characters `A-Z a-z 0-9 . _ / ~ ^ @ -` and spaces between words, so a path with
+  `+ : , = %` or a space is not accepted. It trusts whatever file is there, so a file
   the agent put on the `PATH` or over the installed script as `sdlc-tidy` still runs. The reviewer and the person at
   the gate are the second line here too.
 - The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
@@ -267,6 +269,8 @@ design the test suite
   but a graphical helper may still show a dialog during the check (at most 10 seconds). A printed `sdlc-tidy` path
   that needs quoting (a `CLAUDE_CONFIG_DIR` with a space or another such character) does not pass the guard's
   `--show` exception, so an agent cannot run that `--show` line; the orchestrator can.
+- `CLAUDE_CONFIG_DIR` is not yet supported for the hooks: the agents' hook commands use
+  `$HOME/.claude/hooks/sdlc-agents/…`, so the hooks are found only under `~/.claude`.
 - The run log records tokens, not money; prices per model are left to the reader.
 - Isolation is a git worktree, not a sandbox.
 - Built for one person working interactively in Claude Code; gates are answered in the session.
