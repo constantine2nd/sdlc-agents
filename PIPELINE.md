@@ -121,8 +121,9 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
    only if the files are identical and the tests pass. It reads the test command from the project's `.sdlc/test-cmd`;
    if there is none, pass the command the reviewer ran with `--test-cmd "<command>"`. Use `--no-tests` only if I ask.
    Show me its summary as printed. If it refuses, show me the reason and stop: it changed nothing. Never run the push,
-   keep or drop commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints. The stage commits have
-   the fixed subjects from Commits and every fixup names one of them, so each fixup folds into its own stage.
+   keep or drop commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints. The stage
+   commits have the fixed subjects from Commits and every fixup names one of them, so each fixup folds into its own
+   stage.
 
 ### Bug pipeline
 1. **sdlc-debugger, one step at a time** (its Process has 8 steps: reproduce, locate, root cause, regression test,

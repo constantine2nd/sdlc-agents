@@ -257,10 +257,12 @@ def test_command(args, repo):
     if args.no_tests:
         return None
     path = os.path.join(repo.top, ".sdlc", "test-cmd")
-    if os.path.isfile(path):
+    if os.path.lexists(path):
+        if not os.path.isfile(path):  # a directory, a dangling symlink, a FIFO or a device: never opened
+            raise Refused(UNREADABLE_TEST_COMMAND.format(reason="not a regular file"))
         try:
             with open(path, "rb") as f:
-                text = f.read().decode("utf-8")
+                text = f.read().decode("utf-8-sig")  # a leading byte-order mark is not part of the command
         except OSError as e:
             raise Refused(UNREADABLE_TEST_COMMAND.format(reason=e.strerror or type(e).__name__))
         except UnicodeDecodeError:
@@ -558,18 +560,20 @@ def push_remote(repo, branch):
 def tidy_command():
     """Q9: the installed script, under $CLAUDE_CONFIG_DIR when it is set and not empty (as install.sh does)."""
     config = os.environ.get("CLAUDE_CONFIG_DIR")
-    return q(os.path.join(config, "bin", "sdlc-tidy")) if config else "~/.claude/bin/sdlc-tidy"
+    return q(os.path.join(os.path.expanduser(config), "bin", "sdlc-tidy")) if config else "~/.claude/bin/sdlc-tidy"
 
 
 def push_target(repo, branch, remote):
-    """Q7: the remote branch name, and the remote-tracking sha to pin the lease to (None: no tracking ref)."""
-    rb = branch
+    """A1: the push always goes to the same branch name on <remote>. Returns (lease, tracked): the sha of
+    refs/remotes/<remote>/<branch> (None: no tracking ref), and the other branch that branch.<branch>.merge names on
+    the same remote (None: no such branch), for the note."""
     merge = repo.git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
     upstream = repo.git("config", "--get", f"branch.{branch}.remote", check=False).stdout.strip()
-    if upstream == remote and merge.startswith("refs/heads/") and len(merge) > len("refs/heads/"):
-        rb = merge[len("refs/heads/"):]
-    tracking = repo.git("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{rb}", check=False)
-    return rb, (tracking.stdout.strip() if tracking.returncode == 0 and tracking.stdout.strip() else None)
+    name = merge[len("refs/heads/"):] if merge.startswith("refs/heads/") else ""
+    tracked = name if upstream == remote and name and name != branch else None
+    tracking = repo.git("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}", check=False)
+    lease = tracking.stdout.strip() if tracking.returncode == 0 and tracking.stdout.strip() else None
+    return lease, tracked
 
 
 def remote_tag_state(repo, remote, tag):
@@ -580,7 +584,11 @@ def remote_tag_state(repo, remote, tag):
     """
     print(f"sdlc-tidy: checking whether {remote} has {tag}", file=sys.stderr, flush=True)
     want = repo.out("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
-    cmd = ["git", "-C", repo.top] + READ + ["ls-remote", "--tags", "--", remote, f"refs/tags/{tag}"]
+    resolved = repo.git("remote", "get-url", "--push", "--", remote, check=False)  # local: no network
+    url = resolved.stdout.splitlines()[0].strip() if resolved.returncode == 0 and resolved.stdout.strip() else ""
+    if not url:
+        return None, None
+    cmd = ["git", "-C", repo.top] + READ + ["ls-remote", "--tags", "--", url, f"refs/tags/{tag}"]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=dict(ENV, GIT_TERMINAL_PROMPT="0"), start_new_session=True)
@@ -612,33 +620,41 @@ def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note)
     n = repo.out("rev-list", "--count", f"{base}..refs/tags/{tag}", "--")
     m = repo.out("rev-list", "--count", f"{base}..refs/heads/{branch}", "--")
     remote = push_remote(repo, branch)
-    rb, lease = push_target(repo, branch, remote)
+    lease, tracked = push_target(repo, branch, remote)
     lines = [header, ""]
     lines += graph(repo, [f"refs/heads/{branch}", f"refs/tags/{tag}"], base, raw_only)
     lines += ["", f"  {n} commits → {m}", f"  {files_line}", f"  {tests_line}", "",
               "  fold map (tidy ← original + fixups):"]
     for (orig, fixups), tidy in zip(plan, tidy_shas):
         lines.append(f"    {tidy} ← {fold(repo, orig, fixups)}  {orig.subject}")
-    refspec = q(f"refs/heads/{branch}:refs/heads/{rb}")
-    push = (f"git push {q(f'--force-with-lease=refs/heads/{rb}:{lease}')} {q(remote)} {refspec}" if lease
+    refspec = q(f"refs/heads/{branch}:refs/heads/{branch}")
+    push = (f"git push {q(f'--force-with-lease=refs/heads/{branch}:{lease}')} {q(remote)} {refspec}" if lease
             else f"git push {q(remote)} {refspec}")
     lines += ["",
               f"  see it again:  git log --graph --oneline --boundary {q(f'{b}..refs/heads/{branch}')} "
               f"{q(f'{b}..refs/tags/{tag}')} --",
               f"                 {tidy_command()} {q(slug)} --show{ctx.flags}",
-              f"  undo:          git reset --hard {q(f'refs/tags/{tag}')}",
-              f"  push (yours):  {push}"]
+              f"  undo:          git reset --hard {q(f'refs/tags/{tag}')}"]
+    if branch in ("main", "master"):  # cannot happen (M5 refuses both); never print a push to them
+        lines.append(f"  note: no push line: sdlc-tidy prints no push to {remote}/{branch}")
+    else:
+        lines.append(f"  push (yours):  {push}")
+    if tracked:
+        lines.append(f"  note: {branch} tracks {remote}/{tracked}; the push above goes to {remote}/{branch} instead")
     if note and lease:
-        lines.append(f"  note: {remote}/{rb} still has the raw history; the push above replaces it")
+        lines.append(f"  note: {remote}/{branch} still has the raw history; the push above replaces it")
     state, other = remote_tag_state(repo, remote, tag) if note else ("show", None)
     if state != "remote":
         status = {"local": f"{tag} exists only in this clone",
                   "differs": f"{remote} has a different {tag} ({(other or '')[:7]})",
                   None: f"could not check {remote}; {tag} may exist only in this clone",
                   "show": f"not checked (--show stays offline); {tag} may exist only in this clone"}[state]
+        keep = (f"  warning:       {remote} already has a different {tag}: keep this trail under another tag name, "
+                f"or delete that tag on {remote} yourself" if state == "differs"
+                else f"  keep it:       git push {q(remote)} {q(f'refs/tags/{tag}')}")
         lines += ["",
                   f"  raw tag:       {status}",
-                  f"  keep it:       git push {q(remote)} {q(f'refs/tags/{tag}')}",
+                  keep,
                   f"  drop it:       git tag -d {q(tag)}  # undo stops working after this",
                   f"  view trail:    git log --oneline {q(f'{b}..refs/tags/{tag}')} --"]
     print("\n".join(lines))

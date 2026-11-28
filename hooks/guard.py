@@ -13,11 +13,12 @@ Rules:
   5. Only sdlc-api-contract may commit (rule 2 still applies to it). Every other sdlc agent leaves its changes in
      the working tree for the orchestrator. A plain read-only command that only mentions `git commit` passes, as in
      rule 4. Checked after rule 2 and before rule 4.
-  Rules 1, 2 and 5 are strict word rules like rule 4. The command text is normalised first: line continuations
-  removed, a $ before a quote dropped, quotes and backslashes removed. A command that has the word push or commit,
-  and also the word git or gh (or any $ or backtick), or the words gh ... pr ... create/merge/new, or
-  gh ... api ... pulls, is denied unless it is a plain read-only command or a plain --show run.
-  They parse no git options.
+  Rules 1, 2 and 5 are strict word rules like rule 4. Every word rule reads two texts, and a hit in either counts:
+  the normalised text (line continuations removed, a $ before a quote dropped, quotes and backslashes removed) and
+  the text with only quotes and backslashes removed. A command that has the word push or commit, and also a word
+  that may run git (git, gh, sh, bash, eval, xargs, -c, -e) or any of the characters $ ` * ? [ {, or the words
+  gh ... pr ... create/merge/new, or gh ... api ... pulls, is denied unless it is a plain read-only command or a
+  plain --show run. They parse no git options.
   Fail closed: an unusable .sdlc/test-paths denies every sdlc-implementer edit, and any other error while checking
   an sdlc agent's call denies that call.
 
@@ -35,7 +36,9 @@ WORD_CHARS = "A-Za-z0-9_"  # a word is not touched by one of these on either sid
 COMMIT_WORD = re.compile(rf"(?<![{WORD_CHARS}])commit(?![{WORD_CHARS}])")  # rules 2 and 5
 PUSH_WORD = re.compile(rf"(?<![{WORD_CHARS}])push(?![{WORD_CHARS}])")      # rule 1
 GIT_OR_GH_WORD = re.compile(rf"(?<![{WORD_CHARS}])(?:git|gh)(?![{WORD_CHARS}])")  # rules 1, 2 and 5 (K6)
-MAYBE_GIT = set("$`")  # a $ or backtick could produce a git or gh word at run time
+MAYBE_GIT = set("$`*?[{")  # expansion characters that could produce a git or gh word at run time
+MAYBE_GIT_WORD = re.compile(rf"(?<![{WORD_CHARS}])(?:sh|bash|eval|xargs)(?![{WORD_CHARS}])"
+                            rf"|(?<![{WORD_CHARS}-])-[ce](?![{WORD_CHARS}])")  # words that may run git built at run time
 GH_WORD = re.compile(r"\bgh\b")
 PR_WORD = re.compile(r"\bpr\b")
 PR_WRITE = re.compile(r"\b(?:create|merge|new)\b")
@@ -54,6 +57,7 @@ DEFAULT_TEST_PATHS = [
 ]
 NOT_UNDER_DOCS = r"^(?!docs/(?!specs/))(?s:.*?)"  # the defaults skip docs/..., except docs/specs/
 TEST_PATHS_FILE = ".sdlc/test-paths"
+UTF8_BOM = b"\xef\xbb\xbf"
 
 
 class BadTestPaths(Exception):
@@ -85,6 +89,8 @@ def test_patterns(project):
                 data = f.read()
         except OSError as e:
             raise BadTestPaths(f"cannot be read ({e.strerror or type(e).__name__})")
+        if data.startswith(UTF8_BOM):
+            data = data[len(UTF8_BOM):]  # a leading byte-order mark is not part of the first pattern
         patterns = []
         for number, raw in enumerate(data.split(b"\n"), 1):
             try:
@@ -148,10 +154,16 @@ def normalise(command):
     return text.translate(QUOTES)
 
 
+def word_texts(command):
+    """The two texts every word rule reads; a hit in either counts. The second one keeps every newline, so a
+    backslash at the end of a comment cannot glue the next line's first word onto the comment."""
+    return normalise(command), command.translate(QUOTES)
+
+
 def rule4_violation(command):
     """Rule 4: True if the command could rebase, pull, or run sdlc-tidy other than a plain --show run."""
-    text = normalise(command)
-    if not (any(word in text for word in RULE4_WORDS) or git_then_pull(text)):
+    texts = word_texts(command)
+    if not any(any(word in text for word in RULE4_WORDS) or git_then_pull(text) for text in texts):
         return False
     return not (read_only_use(command) or show_run(command))
 
@@ -232,23 +244,25 @@ def after(text, *words):
     return True
 
 
-def names_git(command, text):
-    """K6: the normalised text has the word git or gh, or the raw command has a $ or backtick (fail closed)."""
-    return bool(GIT_OR_GH_WORD.search(text)) or any(c in MAYBE_GIT for c in command)
+def names_git(command, texts):
+    """K6: a word that may run git (git, gh, sh, bash, eval, xargs, -c, -e) in either text, or an expansion
+    character ($ ` * ? [ {) in the raw command (fail closed)."""
+    return (any(GIT_OR_GH_WORD.search(t) or MAYBE_GIT_WORD.search(t) for t in texts)
+            or any(c in MAYBE_GIT for c in command))
 
 
 def pushes(command):
     """Rule 1: push with a git/gh word, gh ... pr ... create/merge/new, or gh ... api ... pulls; unless excepted."""
-    text = normalise(command)
-    hit = ((PUSH_WORD.search(text) and names_git(command, text)) or after(text, GH_WORD, PR_WORD, PR_WRITE)
-           or after(text, GH_WORD, API_WORD, PULLS_WORD))
+    texts = word_texts(command)
+    hit = ((any(PUSH_WORD.search(t) for t in texts) and names_git(command, texts))
+           or any(after(t, GH_WORD, PR_WORD, PR_WRITE) or after(t, GH_WORD, API_WORD, PULLS_WORD) for t in texts))
     return bool(hit) and not (read_only_use(command) or show_run(command))
 
 
 def commits(command):
-    """Rules 2 and 5: commit with a git/gh word in the normalised text, unless plain read-only or a --show run."""
-    text = normalise(command)
-    hit = COMMIT_WORD.search(text) and names_git(command, text)
+    """Rules 2 and 5: commit with a git/gh word in either text, unless plain read-only or a --show run."""
+    texts = word_texts(command)
+    hit = any(COMMIT_WORD.search(t) for t in texts) and names_git(command, texts)
     return bool(hit) and not (read_only_use(command) or show_run(command))
 
 
