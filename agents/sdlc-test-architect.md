@@ -41,8 +41,8 @@ You cannot ask the user questions.
   the current one can't do the job, and say what it costs (dependency, CI time, learning).
 - **Proportionate.** A small service doesn't need a load-test lab. Each optional practice gets an explicit
   "do it / not now" with the reason.
-- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
-- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## Process
 

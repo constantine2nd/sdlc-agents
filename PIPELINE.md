@@ -30,16 +30,19 @@ outside the pipelines. You commit their work, in the main session.
   `tests: <slug>` (test writer), `feat: <slug>` (implementer), `docs: <slug>` (doc writer). Bug pipeline:
   `tests: <slug>` (the regression test), `fix: <slug>` (the fix), `docs: <slug>` (documentation files), and
   `spec: <slug>` if the spec writer updates a spec. `<slug>` is the feature slug; in the bug pipeline, see its step 1.
-  If it has a character other than letters, digits, `.`, `_` and `-`, stop and ask me for one.
+- **Slug rule.** Before the first commit of a run, check that the slug starts with a letter or digit, has only
+  letters, digits, `.`, `_` and `-`, and that `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds. If not,
+  stop and ask me for one.
 - **When.** Commit a stage when the pipeline moves past it; the steps below say where. While you stop to show me
   something about an agent's work, leave that work uncommitted, and commit it once my answer lets the pipeline go on.
   A run that changed no file gets no commit, never an empty one.
-- **Explicit paths only:** `git add -- <path>...` with the files the agent's report lists, then
+- **Explicit paths only:** `git add -- <path>...` with the reported files that belong in that commit, then
   `git commit -m "<subject>"`. Never `git add -A`, `git add .` or `git commit -a`. One role per commit.
-- **Check before each commit** that `git status --porcelain --untracked-files=all` lists exactly the files the
-  agent's report lists, and that HEAD is still the commit you made last (at the start: the branch tip when the run
-  began). Otherwise (a file no report lists, a listed file with no change, a commit you didn't make) stop and show me.
-  Don't commit such files, and never rewrite or drop a commit you didn't make.
+- **Check before each commit** that `git status --porcelain --untracked-files=all` lists exactly the reported files
+  that are not committed yet, and that HEAD is still the commit you made last (at the start: the branch tip when the
+  run began; after a tidy: the new branch tip). Otherwise (a file no report lists, a listed file with no change, a
+  commit you didn't make) stop and show me. Don't commit such files, and never rewrite or drop a commit you didn't
+  make.
 - **Every later change is a fixup.** Once a role has its stage commit, every further change from that role (a fix
   round, a test dispute, a spec update, a change I ask for at a gate) is committed as `git commit --fixup=<hash>` of
   that stage commit, never as a plain commit. A role's first change is always its stage commit, wherever it comes, so
@@ -50,10 +53,16 @@ outside the pipelines. You commit their work, in the main session.
   It must print exactly one hash. None or more than one: stop and show me.
 - **Why never a plain commit:** a plain commit after a stage commit that touches the same file makes the later fold
   conflict, so sdlc-tidy refuses ("the rebase stopped at …") and the history can't be tidied without me.
-- **One sdlc-tidy role per fixup:** spec (`docs/specs/`), tests (the project's `.sdlc/test-paths`, or the guard's
-  default test paths) or code/docs (the rest). In the bug pipeline, split the changes into one commit per role (see
-  there). In the feature pipeline, an agent's change that spans two of them broke that agent's rules: stop and show me.
-  Commit it as one fixup only if I say so, and then pass `--allow-mixed` to sdlc-tidy, `--show` included.
+- **Roles by path**, as sdlc-tidy sorts them (paths from the repository root; the first match wins): spec, under
+  `docs/specs/`; tests, a match for a pattern in the project's `.sdlc/test-paths` or, without that file, the guard's
+  default test paths (`DEFAULT_TEST_PATHS` in `~/.claude/hooks/sdlc-agents/guard.py`: test folders, `*.test.*`,
+  `test_*.py`, `*_test.go`, `*Test.java`, …); docs, a file name starting with `README` or `CHANGELOG` in any folder,
+  or a path under the top-level `docs/` folder; code, everything else, other `*.md` files included.
+- **One sdlc-tidy role per commit:** spec, tests, or code and docs together. In the feature pipeline, the spec
+  writer's files must be spec, the test writer's tests, and the implementer's and the doc writer's code or docs. A
+  file outside its agent's role broke that agent's rules: stop and show me, and commit it only as I say. A fixup that
+  mixes roles then needs `--allow-mixed` for sdlc-tidy, `--show` included. In the bug pipeline, split by role (see
+  there).
 - **After committing fixups,** run `~/.claude/bin/sdlc-tidy <slug> --show` (with `--base <base>` if the base is not
   main or master). If it refuses, show me the reason and stop.
 - **Hooks:** if a commit hook fails, show me its output and stop; never use `--no-verify`.
@@ -79,9 +88,10 @@ outside the pipelines. You commit their work, in the main session.
      the test-writer touches only test files, the implementer only production code, neither reads the other's
      work. When both are done, commit `tests: <feature-slug>` with the test writer's files, then
      `feat: <feature-slug>` with the implementer's. Before the first of them, `git status` must list exactly the
-     files of both reports, with no file in both; otherwise stop and show me. Then run the tests: a failure is a
-     code bug (back to the implementer; its change is a fixup of `feat:`) or a test/spec dispute (show me). With a
-     spec that leaves interfaces open, run them one after the other.
+     files of both reports, with no file in both, every test-writer file in the tests role and no implementer file
+     in the spec or tests role (see Commits); otherwise stop and show me. Then run the tests: a failure is a code bug
+     (back to the implementer; its change is a fixup of `feat:`) or a test/spec dispute (show me). With a spec that
+     leaves interfaces open, run them one after the other.
 5. **sdlc-reviewer** and 6. **/code-review**, **in parallel**, on the same commit, with every change committed:
    `git status --porcelain --untracked-files=all` prints nothing (otherwise stop and show me).
    - sdlc-reviewer: pass the spec path, the base branch, and the test strategy path if there is one. Tell it to
@@ -119,20 +129,31 @@ outside the pipelines. You commit their work, in the main session.
    - If I say "run to the end", "skip the stops" or "run to step N", pass that ("all steps" / "steps N-M")
      and stop only where I said.
    - If it couldn't reproduce the bug, or it reports a problem with an earlier step, stop and show me.
-   - **Commits** (see Commits). Use one slug for the whole run, fixed at the first commit: the spec's slug if the
-     debugger has named a spec by then, else the branch name after its last `/`. When you move on after a debugger
-     run (my go-ahead at a step gate, or the end of a run I told you not to stop in), commit what is due and not
-     committed yet, in this order: `tests: <slug>` once step 4 is done (the regression-test files), then
-     `fix: <slug>` once step 6 is done (the step-5 files that are not documentation), then `docs: <slug>` (the
-     step-5 documentation files, if any: `README*`, `CHANGELOG*`, `*.md` and files under `docs/`, except
-     `docs/specs/`). Take the file lists from the step reports, or from the step-8 hand-over after a run of several
-     steps. A file in both lists: stop and show me.
+   - **Commits** (see Commits).
+     - **Slug**, fixed before the first commit of the run. Start from the spec's slug if the debugger has named a
+       spec by then, else the branch name after its last `/`. Use the first of `<stem>`, `<stem>-fix`,
+       `<stem>-fix-2`, `<stem>-fix-3`, … that no stage commit in `<base>..HEAD` uses (no subject
+       `<prefix>: <candidate>`), for which the tag `sdlc/<candidate>/raw` does not exist
+       (`git rev-parse -q --verify refs/tags/sdlc/<candidate>/raw` fails), and that passes the slug rule. Use it for
+       every commit of the run and for the tidy.
+     - **Roles by path** (see Commits): tests files go to `tests: <slug>`, docs files to `docs: <slug>`, code files
+       to `fix: <slug>`. A spec file changed by the debugger: stop and show me.
+     - **When.** When you move on after a debugger run (my go-ahead at a step gate, or the end of a run I told you
+       not to stop in), commit what is due and not committed yet, in this order: `tests: <slug>` once step 4 is done
+       (the tests files changed so far), then `fix: <slug>` once step 6 is done (the code files from steps 4 to 6),
+       then `docs: <slug>` (the docs files from steps 4 to 6, if any). A change to a file that is already in a
+       commit is a fixup of that commit's role, for example a step-6 change to the regression test is a fixup of
+       `tests: <slug>`. If no step-4 file is a tests file, stop and show me before committing: the regression test
+       must sit in a test path (or the project adds its path to `.sdlc/test-paths`).
+     - Take the file lists from the step reports, or from the step-8 hand-over after a run of several steps. A file
+       in both hand-over lists: stop and show me.
 2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**, on a clean tree as in feature step 5: pass the reviewer
    the base branch, the spec path if the debugger named a violated R#/E#, and the test strategy path if there is
-   one. One fix round with both lists, as in the feature pipeline. Its changes are fixups split by file: test files
-   of `tests: <slug>`, documentation files of `docs: <slug>`, the rest of `fix: <slug>` (a role with no commit yet
-   gets its stage commit instead). Then **GATE:** a summary as in gate 3, and the tidy as in feature step 8 (slug:
-   the one the commits use). If the debugger says a spec was wrong, offer to update it with sdlc-spec-writer.
+   one. One fix round with both lists, as in the feature pipeline. Its changes are fixups split by role (see
+   Commits): test files of `tests: <slug>`, documentation files of `docs: <slug>`, the rest of `fix: <slug>` (a role
+   with no commit yet gets its stage commit instead). Then **GATE:** a summary as in gate 3, and the tidy as in
+   feature step 8 (slug: the one the commits use). If the debugger says a spec was wrong, offer to update it with
+   sdlc-spec-writer.
 
 ### Throughout
 - Each agent only knows what you pass it. Give it the spec path and the facts it needs, not the whole conversation.

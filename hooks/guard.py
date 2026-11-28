@@ -13,6 +13,7 @@ Rules:
   5. Only sdlc-api-contract may commit (rule 2 still applies to it). Every other sdlc agent leaves its changes in
      the working tree for the orchestrator. A plain read-only command that only mentions `git commit` passes, as in
      rule 4. Checked after rule 2 and before rule 4.
+  Rules 1, 2 and 5 see git's own options before the command (-c, -C, long options), quoted values included.
 
 Test paths: the defaults below, or one regular expression per line in <project>/.sdlc/test-paths (# for comments).
 """
@@ -23,8 +24,14 @@ import shlex
 import subprocess
 import sys
 
-PUSH_OR_PR = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b|\bgh\s+pr\s+(?:create|merge)\b")
-COMMIT = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
+GIT_WORD = r"""(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+"""  # one shell word: quotes and escapes included
+GIT_OPTION = (r"(?:-[cC]\s+" + GIT_WORD                           # -c name=value, -C path
+              + r"|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)" + GIT_WORD
+              + r"|--[A-Za-z][A-Za-z-]*(?:=" + GIT_WORD + r")?"  # --no-pager, --bare, --exec-path=x, ...
+              + r"|-[pP])")
+GIT_PREFIX = r"\bgit\b(?:\s+" + GIT_OPTION + r")*\s+"  # the word git, then any of git's own options
+PUSH_OR_PR = re.compile(GIT_PREFIX + r"push\b|\bgh\s+pr\s+(?:create|merge)\b")
+COMMIT = re.compile(GIT_PREFIX + r"commit\b")
 MAY_COMMIT = {"sdlc-api-contract"}  # rule 5: the one-off setup agent outside the pipelines commits its own work
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 

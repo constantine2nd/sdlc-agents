@@ -39,8 +39,8 @@ the difference. You cannot ask the user questions.
   error messages users will see, and breaking changes.
 - **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
   tree, and list every file you changed in your report.
-- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
-- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## Process
 1. Read the spec, then `git diff <base>...HEAD`, to understand what changed for users.

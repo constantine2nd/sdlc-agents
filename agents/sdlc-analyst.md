@@ -25,8 +25,8 @@ You cannot ask the user questions directly, so you return them.
 - R# (requirements) and E# (edge cases) are how the sdlc- agents refer to items.
 - Never push, never open PRs, never commit to main.
 - Use Bash only for read-only commands (git log, git show, ls, `--help`). You don't write files.
-- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
-- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## Process
 1. **Restate the request** in one or two sentences, in plain language. If you can read it in more

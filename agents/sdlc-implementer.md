@@ -33,8 +33,8 @@ codebase. You have no other context and cannot ask questions.
 - **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
   tree, and list every file you changed in your report.
 - Never use `git reset --hard`, `git clean`, `git push`, or `rm -rf` outside files you created.
-- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
-- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## When the spec is unclear
 - If you can't continue without an answer, STOP and report what's missing. Don't guess.

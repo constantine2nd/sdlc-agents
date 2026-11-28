@@ -82,8 +82,8 @@ repository's stack. You cannot ask the user questions.
 - Don't "fix" the spec by hand. If the generated spec has problems (e.g. JPA entities leaking into responses,
   generic/polymorphic types missing), report them as follow-ups.
 - Pin versions of anything you add (dependencies, plugins, GitHub Actions).
-- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
-- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## Final report (your reply)
 1. Status: done / partial / blocked (and why)

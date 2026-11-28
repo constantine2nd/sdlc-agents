@@ -208,13 +208,14 @@ design the test suite
   word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, a glob
   that drops a letter, or a file the agent wrote itself and named `sdlc-tidy` (the `--show` exception trusts the name).
   The reviewer and the person at the gate are the second line here too.
-- The rule that denies `git commit` matches `git`, then only `-c`/`-C` options, then `commit`, as the push rule does.
-  So `git --no-pager commit`, `git 2>/dev/null commit`, the `git-commit` binary, an alias (`git ci`), and commands
-  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught (`git commit-tree`
-  is). Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that
-  HEAD is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
-  rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is
-  enabled, and the orchestrator's HEAD check are the backstops.
+- The rules that deny `git push` and `git commit` match `git`, then only git's own options (`-c`, `-C` and long
+  options such as `--no-pager` or `--git-dir`, with quoted values), then the command. So `git 2>/dev/null commit`,
+  the `git-commit` binary, an alias (`git ci`), and commands that make commits under another name (`git merge`,
+  `cherry-pick`, `revert`, `am`) are not caught (`git commit-tree` is). Staging and resetting are forbidden only in
+  the agent files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and stops
+  if an agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to get past
+  the guard; Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the
+  backstops.
 - Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
   branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
   traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of
