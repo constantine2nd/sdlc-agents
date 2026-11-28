@@ -283,7 +283,7 @@ class Pipeline(unittest.TestCase):
 
 
 class Readme(unittest.TestCase):
-    # Covers: R22, R27, E42 (A2, A3, G3); followups-guard-tidy R12 (A1: changed)
+    # Covers: R22, R27, E42 (A2, A3, G3); followups-guard-tidy R12 (A1, A2: changed)
     def test_readme_describes_commit_ownership(self):
         text = read("README.md")
         hooks = section(text, "## Hooks and run log")
@@ -291,14 +291,17 @@ class Readme(unittest.TestCase):
                        "These are strict word rules, not a shell parser",  # A3
                        "`git stash push`, `git commit-graph`",  # A3
                        # followups-guard-tidy R12: the guard bullet
-                       "A test command such as `pytest tests/push/` passes",
                        "the implementer may edit `docs/testing/*.md`",
                        "every edit by the implementer is denied",
                        "guard error",
-                       # followups-guard-tidy A1 (R2, R3)
+                       # followups-guard-tidy A1 (R2)
                        "They read the command twice",
-                       "a word that may run git"):
+                       # followups-guard-tidy A2 (R3: K6 stays)
+                       "a test run whose path or argument holds the word `push` or `commit`"):
             self.assertIn(phrase, hooks)
+        for gone in ("A test command such as `pytest tests/push/` passes",  # followups-guard-tidy A2: K6 reverted
+                     "a word that may run git"):  # followups-guard-tidy A2: no git/gh condition any more
+            self.assertNotIn(gone, hooks)
         # followups-guard-tidy R12: the "Rules that must hold are hooks" row
         self.assertIn("It fails closed: a call it cannot check is denied.", section(text, "## Design rules"))
         rules = section(text, "## Design rules")
@@ -321,15 +324,16 @@ class Readme(unittest.TestCase):
                        KNOWN_ISSUES_LINK,  # G3
                        # followups-guard-tidy R12: the new limits bullet
                        "A backslash-newline or `$'…'`/`$\"…\"` inside the word is caught",
-                       "`docker push`, `make push`, `npm run push`, `hg commit` and `svn commit`",
                        "Rule 1 catches `gh pr new` and every `gh api … pulls` call",
-                       "`pytest tests/push/ && git status`",
                        "`gh pr list --search new`",
                        "[docs/specs/followups-guard-tidy.md](docs/specs/followups-guard-tidy.md)",
-                       # followups-guard-tidy A1 (R2, R3, finding 11)
+                       # followups-guard-tidy A1 (R2, finding 11)
                        "it also reads the text with every newline kept",
-                       "`pytest tests/push/*.py`",
-                       "`gh repo sync`, `gh pr reopen`"):
+                       "`gh repo sync`, `gh pr reopen`",
+                       # followups-guard-tidy A2 (R3: the bare word, K6 stays)
+                       "is denied, whether or not it runs git",
+                       "`pre-commit run`",
+                       "`go test ./internal/push/...`"):
             self.assertIn(phrase, limits)
         for gone in ("Quoted values, git's own options and line continuations do not help",  # G3: false, see K2, K3
                      "it has no section titled",  # G3
@@ -337,8 +341,8 @@ class Readme(unittest.TestCase):
                      "The rules that deny `git push` and `git commit` match `git`",  # A3: the A2 bullet is replaced
                      "with quoted values",  # A3
                      "Rule 1 does not catch `gh pr new`",  # followups-guard-tidy R12: now caught
-                     "(`go test ./internal/push/...`, `pytest tests/push/`) is denied",  # followups-guard-tidy R3
-                     "(or any `$` or backtick), so `docker push`"):  # followups-guard-tidy A1: more signs now
+                     "(or any `$` or backtick), so `docker push`",  # followups-guard-tidy A1: more signs now
+                     "count only when the command also has"):  # followups-guard-tidy A2: the bare word again
             self.assertNotIn(gone, limits)
         self.assertNotIn("Known issues in `sdlc-tidy`", text)  # followups-guard-tidy R12: the bullet is removed
 

@@ -488,17 +488,18 @@ class GuardBash(unittest.TestCase):
                     else:
                         raise AssertionError(f"unknown rule {rule!r}")
 
-    def test_line_continuations_inside_a_word_are_denied(self):  # Covers: R1, R2, E1, E2 (A1: changed)
+    def test_line_continuations_inside_a_word_are_denied(self):  # Covers: R1, R2, E1, E2 (A1, A2: changed)
         with GitRepo("feature/x") as repo:
-            self.assertDecisions("rule 5", ("git com\\\nmit -m x",), repo)
+            self.assertDecisions("rule 5", ("git com\\\nmit -m x",
+                                            "x\\\ncommit"),  # E1 (A2): the second text has the bare word
+                                 repo)
+            self.assertDecisions(None, ("x\\\ncommit",), repo, agents=("sdlc-api-contract",))  # it may commit
             self.assertDecisions("rule 1", ("git pu\\\nsh", "g\\\nit push",
                                             "echo a\\\\\ngit push",  # E1: an even run is no continuation
                                             # E1 (A1): the second text keeps the newline: an accepted over-block
                                             "echo a\\\ngit push", "echo a\\\\\\\ngit push"),
                                  repo)
             self.assertDecisions("rule 4", ("git reb\\\nase main", "sdlc-ti\\\ndy x", "git pu\\\nll"), repo)
-            # E1: the shell reads `xcommit`, and neither text has a sign that git may run: no decision
-            self.assertDecisions(None, ("x\\\ncommit",), repo, agents=ALL_SDLC)
 
     def test_a_backslash_ending_a_comment_hides_nothing(self):  # Covers: R2, E29 (A1)
         with GitRepo("feature/x") as repo:
@@ -509,7 +510,7 @@ class GuardBash(unittest.TestCase):
             self.assertDecisions(None, ("echo hi # x\\\ngit commit -m y",), repo, agents=("sdlc-api-contract",))
             self.assertDecisions("rule 4", ("echo hi # x\\\ngit pull",), repo)
 
-    def test_signs_of_git_built_at_run_time_count(self):  # Covers: R3, E30 (A1)
+    def test_run_time_forms_with_the_word_are_denied(self):  # Covers: R3, E30 (A1; A2: renamed)
         with GitRepo("feature/x") as repo:
             self.assertDecisions("rule 1", (
                 "g[i]t push", "gi{t,} push", r"printf '\x67it push' | sh", "echo push | xargs hub",
@@ -519,16 +520,22 @@ class GuardBash(unittest.TestCase):
             self.assertDecisions("rule 5", rule5, repo)
             self.assertDecisions(None, rule5, repo, agents=("sdlc-api-contract",))  # it may commit
 
-    def test_run_time_signs_over_block_by_design(self):  # Covers: R3, E31 (A1)
+    def test_second_review_holes_are_denied(self):  # Covers: R2, R3, E33 (A2)
+        pushes = ("# x\\\ng\\\nit push", "Git push", "/tmp/g push origin HEAD:main",
+                  "python3 -c'import os; os.system(\"gi\"+\"t push\")'",
+                  "perl -E 'system(\"gi\".\"t\", \"push\")'",
+                  "node -p \"require('child_process').execSync('gi'+'t push')\"")
+        commits = ("# x\\\ng\\\nit commit -m x", "GIT commit -am x",
+                   "python3 -Ic \"import os; os.system('gi'+'t commit -am x')\"",
+                   "perl -we 'system(\"gi\".\"t\", \"commit\", \"-am\", \"x\")'",
+                   "printf 'import os; os.system(\"gi\"+\"t commit -am x\")' | python3")
         with GitRepo("feature/x") as repo:
-            self.assertDecisions("rule 1", ("pytest tests/push/*.py", "bash scripts/test.sh tests/push",
-                                            "set -e; make push", "make -e push", "pytest -c setup.cfg tests/push",
-                                            "./scripts/push.sh"), repo)
-            self.assertDecisions("rule 5", ("pytest tests/commit/*",), repo)
-            self.assertDecisions(None, ("ls tests/push/*",  # a read-only use
-                                        "npm run push -- --ci",  # --ci is not -c
-                                        "make -C build push",  # -C is upper case
-                                        "python3 -m pytest tests/push", "pytest -k push"), repo, agents=ALL_SDLC)
+            self.assertDecisions("rule 1", pushes, repo)
+            self.assertDecisions("rule 5", commits, repo)
+            self.assertDecisions(None, commits, repo, agents=("sdlc-api-contract",))  # it may commit
+        with GitRepo("main") as repo:
+            self.assertDecisions("rule 2", commits, repo, agents=("sdlc-implementer", "sdlc-api-contract"),
+                                 branch="main")
 
     def test_dollar_quotes_inside_a_word_are_denied(self):  # Covers: R1, R2, E2
         with GitRepo("feature/x") as repo:
@@ -536,17 +543,29 @@ class GuardBash(unittest.TestCase):
             self.assertDecisions("rule 1", ("git pu$'s'h", "$'git' push"), repo)
             self.assertDecisions("rule 4", ("git reba$'s'e", "sdlc-tid$'y' x"), repo)
 
-    def test_push_and_commit_need_a_git_or_gh_word(self):  # Covers: R3, E7
-        commands = ("go test ./internal/push/...", "pytest tests/push/", "pytest tests/test_commit.py", "npm run push",
-                    "make push", "docker push img", "hg commit -m x", "svn commit",
-                    "python3 -m unittest tests.test_commit_ownership")
+    # Covers: R3, E7, E31 (A2: replaces test_push_and_commit_need_a_git_or_gh_word and
+    # test_run_time_signs_over_block_by_design; K6 stays a known issue)
+    def test_push_and_commit_are_bare_words(self):
         with GitRepo("feature/x") as repo:
-            self.assertDecisions(None, commands, repo, agents=ALL_SDLC)
-        with GitRepo("main") as repo:  # E7: rule 2 needs the git word too
-            self.assertDecisions(None, ("pytest tests/test_commit.py", "pytest tests/commit/", "hg commit -m x"), repo,
-                                 agents=("sdlc-implementer", "sdlc-api-contract", "sdlc-reviewer"))
+            self.assertDecisions("rule 1", (
+                "go test ./internal/push/...", "pytest tests/push/", "npm run push", "make push", "docker push img",
+                "pytest tests/push/*.py", "bash scripts/test.sh tests/push", "set -e; make push", "make -e push",
+                "pytest -c setup.cfg tests/push", "./scripts/push.sh", "npm run push -- --ci", "make -C build push",
+                "python3 -m pytest tests/push", "pytest -k push"), repo)
+            commits = ("hg commit -m x", "svn commit", "pre-commit run", "pytest tests/commit/*")
+            self.assertDecisions("rule 5", commits, repo)
+            self.assertDecisions(None, commits, repo, agents=("sdlc-api-contract",))  # it may commit
+            self.assertDecisions(None, ("pytest tests/test_commit.py",  # the underscore joins the word
+                                        "python3 -m unittest tests.test_commit_ownership",
+                                        "ls tests/push/*"),  # a read-only use
+                                 repo, agents=ALL_SDLC)
+        with GitRepo("main") as repo:
+            self.assertDecisions("rule 2", ("pytest tests/commit/", "hg commit -m x", "pre-commit run"), repo,
+                                 agents=("sdlc-implementer", "sdlc-api-contract"), branch="main")
+            self.assertDecisions(None, ("pytest tests/test_commit.py",), repo,
+                                 agents=("sdlc-implementer", "sdlc-api-contract"))
 
-    def test_git_or_gh_word_anywhere_or_a_dollar_counts(self):  # Covers: R3, E3, E4, E5, E6
+    def test_push_and_commit_words_anywhere_are_denied(self):  # Covers: R3, E3, E4, E5, E6 (A2: renamed, changed)
         with GitRepo("feature/x") as repo:
             self.assertDecisions("rule 1", (
                 "/usr/lib/git-core/git-push", "cd /home/u/git/app && pytest tests/push",
@@ -555,14 +574,14 @@ class GuardBash(unittest.TestCase):
                 "$G push", "G=git; $G push", "`echo git` push", "go test ./internal/push/... $X",
                 "pytest tests/push/ `x`",  # E5: a $ or backtick fails closed
                 "pytest tests/push/ && git status", "push.sh; gh pr view 1", "git stash push -m wip",
-                "gh repo sync --source x push"), repo)  # E6: over-blocking that remains
+                "gh repo sync --source x push",  # E6: over-blocking that remains
+                "curl https://github.com/o/r/push"), repo)  # E3 (A2): the word alone counts
             rule5 = ("/usr/lib/git-core/git-commit -m x", "git-commit -m x",  # E3
                      "commit | xargs git",  # E4
                      "pytest tests/commit/ -k $K",  # E5
                      "git commit-graph write")  # E6
             self.assertDecisions("rule 5", rule5, repo)
             self.assertDecisions(None, rule5, repo, agents=("sdlc-api-contract",))  # it may commit
-            self.assertDecisions(None, ("curl https://github.com/o/r/push",), repo, agents=ALL_SDLC)  # E3: not `git`
 
     def test_show_runs_with_push_or_commit_in_the_slug_pass(self):  # Covers: R4, E8
         with GitRepo("feature/x") as repo:
