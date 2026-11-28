@@ -56,8 +56,8 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
   `spec: <slug>` if the spec writer updates a spec. `<slug>` is the feature slug; in the bug pipeline, see its step 1.
 - **Slug rule.** Before the first commit of a run, check that the slug starts with a letter or digit, has only
   letters, digits, `.`, `_` and `-`, and that `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds. Then check
-  that no tag is in the way of `sdlc/<slug>/raw` (git-fold-fixups would refuse the slug): this read-only command must print
-  nothing:
+  that no tag is in the way of `sdlc/<slug>/raw` (git-fold-fixups would refuse the slug): this read-only command must
+  print nothing:
   `git for-each-ref --format='%(refname)' refs/tags/sdlc | awk -v c='<slug>' '$0 == "refs/tags/sdlc" || $0 == "refs/tags/sdlc/" c || $0 == "refs/tags/sdlc/" c "/raw" || index($0, "refs/tags/sdlc/" c "/raw/") == 1'`
   If it prints `refs/tags/sdlc`, stop and show me: no slug can work until that tag is gone. If any other check fails,
   stop and ask me for one.
@@ -93,8 +93,8 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
   file outside its agent's role broke that agent's rules: stop and show me, and commit it only as I say. A fixup that
   mixes roles then needs `--allow-mixed` for git-fold-fixups, `--show` included. In the bug pipeline, split by role (see
   there).
-- **After committing fixups,** run `~/.claude/bin/git-fold-fixups <slug> --show` (with `--base <base>` if the base is not
-  main or master). If it refuses, show me the reason and stop.
+- **After committing fixups,** run `~/.claude/bin/git-fold-fixups <slug> --show` (with `--base <base>` if the base is
+  not main or master). If it refuses, show me the reason and stop.
 - **Hooks:** if a commit hook fails, show me its output and stop; never use `--no-verify`.
 - If a project's CLAUDE.md tells the agents to commit, the guard still denies it: commit as described here.
 
@@ -113,8 +113,9 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
    and fail for the right reason, run against the base branch in a separate git worktree outside the repository,
    removed before it reports. Continue only if the new tests fail for the right reason and the existing tests still
    pass; then commit `tests: <feature-slug>` (in parallel with step 4: see there).
-4. **sdlc-implementer**: pass the spec path. If its status is "blocked", or it reports test disputes or spec gaps,
-   stop and show them to me. When it is done, commit `feat: <feature-slug>`.
+4. **sdlc-implementer**: pass the spec path. If its status is "blocked", or it reports test disputes, test gaps or
+   spec gaps, stop and show them to me. A test gap (an R# or E# no test covers) goes to sdlc-test-writer, never to
+   the implementer. When it is done, commit `feat: <feature-slug>`.
    - **Steps 3 and 4 in parallel** when the spec fixes the interfaces the tests use (names, signatures, texts):
      the test-writer touches only test files, the implementer only production code, neither reads the other's
      work. When both are done, commit `tests: <feature-slug>` with the test writer's files, then

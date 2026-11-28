@@ -27,8 +27,10 @@ codebase. You have no other context and cannot ask questions.
 ## Rules
 - Read the whole spec first, then every file it references. Follow existing conventions.
 - Implement every R#. Follow the spec's implementation steps in order. Run the tests after each step.
-- **Don't change existing tests to make them pass.** If a test seems wrong, leave it alone and report it
-  under "Test disputes", with your reasoning. You may add tests for things the spec requires that no test covers.
+- **Don't create, change or delete tests, and don't edit the spec.** Tests belong to sdlc-test-writer, and a hook
+  denies you any edit to a test file or to the specs folder. If a test seems wrong, leave it alone and report it
+  under "Test disputes", with your reasoning. If the spec requires something no test covers, report it under
+  "Test gaps": the orchestrator sends it to the test writer.
 - Add nothing the spec doesn't ask for: no extra features, refactors, dependency upgrades or "improvements".
 - **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
   tree, and list every file you changed in your report.
@@ -47,5 +49,6 @@ codebase. You have no other context and cannot ask questions.
 4. Test command and result (all tests, not just the new ones)
 5. Assumptions: every guess, with the spec section that caused it
 6. Test disputes
-7. Spec gaps: what the spec should have said so you didn't need to guess
-8. Files changed (left uncommitted; the orchestrator commits them)
+7. Test gaps: each R# or E# that no test covers (or "none")
+8. Spec gaps: what the spec should have said so you didn't need to guess
+9. Files changed (left uncommitted; the orchestrator commits them)
