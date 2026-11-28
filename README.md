@@ -29,7 +29,9 @@ flowchart TD
     FIX -- "no: one fix round" --> I
     FIX -- "still no" --> STOP([stop, show the person])
     FIX -- yes --> D[sdlc-doc-writer]
-    D --> G3{{Gate 3<br/>person reviews, pushes, opens the PR}}
+    D --> G3{{Gate 3<br/>person reviews}}
+    G3 -- OK --> TD[sdlc-tidy<br/>fold the fixups, keep sdlc/#lt;slug#gt;/raw]
+    TD --> P([person pushes, opens the PR])
 ```
 
 [PIPELINE.md](PIPELINE.md) is the orchestration, written as instructions to the main Claude Code session (it lives in
@@ -47,6 +49,7 @@ flowchart TD
 | **Bounded loop** | One fix round with both review lists (spec review and /code-review) at once. A second failure stops the pipeline and goes to the person, no retries. |
 | **Parallel where it is safe** | When the spec fixes the interfaces, the test writer and the implementer run in parallel without reading each other's work. Spec review and code review run in parallel on the same commit. |
 | **A person decides** | Gates after the analyst, after the spec, after each debugging step and at the end. Gates 1 and 2 may go ahead on the analyst's recommendations unless a question touches money, data loss, privacy or security. |
+| **Clean history, raw kept** | Corrections made as `git commit --fixup` commits are folded into the commits they fix at the end, after the person's OK, by `sdlc-tidy`. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |
 | **Rules that must hold are hooks** | A `PreToolUse` hook denies, with a reason the agent sees: any push or pull request, a commit on main, and the implementer editing tests or the spec. Rules a hook cannot see (the test writer touching production code) are checked by the reviewer, and the pipeline stops if one is broken. |
 | **Every stage leaves a record** | A stop hook appends one line per finished agent: model, start, end, tokens, verdict and summary. |
 | **Model per step** | Reading and writing docs on Sonnet; spec, tests, implementation, review and debugging on Opus, each with its own reasoning effort. |
@@ -80,14 +83,17 @@ Every agent declares two hooks in its own frontmatter, so they run only while an
 main session:
 
 - [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies `git push`, `gh pr create` / `merge` and `git commit` on
-  main or master for every sdlc agent, and denies the implementer any edit to test files or `docs/specs/`. Test paths
-  have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a project can list its own regular
+  main or master for every sdlc agent. It also denies every sdlc agent `git rebase`, every `git pull`, and any
+  `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. It is a strict word rule, not a shell parser: a command
+  that mentions `rebase`, `sdlc-tidy` or `git … pull` is denied unless it is a plain read-only command (such as `cat`,
+  `grep` or `git log`), so a commit message that mentions them is denied too, on purpose. It denies the implementer
+  any edit to test files or `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a project can list its own regular
   expressions in `.sdlc/test-paths`.
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
   `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
   verdict and the first line of its report. It never blocks the agent from stopping.
 
-`bin/sdlc-runs` prints the log per session with totals: the time and tokens each stage of a feature cost. Real output
+`~/.claude/bin/sdlc-runs` (installed by install.sh) prints the log per session with totals: the time and tokens each stage of a feature cost. Real output
 from the hook test:
 
 ```
@@ -99,6 +105,71 @@ session c5a0e947  (2026-11-27T11:23:05+00:00)
 
 The rules are tested in [tests/](tests/) (`python3 -m unittest discover -s tests`), and CI runs them on every push.
 
+## Tidy the history
+
+[bin/sdlc-tidy](bin/sdlc-tidy) folds the `fixup!` commits on a feature branch (made with `git commit --fixup=<hash>`)
+into the commits they fix, so the branch reads as one commit per stage. It keeps the raw history as the tag
+`sdlc/<slug>/raw`. The rewrite happens in a temporary worktree; the branch moves, and the tag is made, in one atomic
+step, only after the folded files are checked to be identical to the raw branch and the tests pass. If any check fails,
+it refuses and changes nothing. The orchestrator runs it at gate 3, after the person's OK; sdlc agents may only run
+`--show`.
+
+```
+sdlc-tidy <slug> [--base REF] [--test-cmd CMD | --no-tests] [--timeout SECONDS] [--allow-mixed] [--show]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--base REF` | Tidy from the merge base with REF (default: local `main`, else `master`). |
+| `--test-cmd CMD` | The test command, run with `/bin/sh -c` in the working tree (default: `.sdlc/test-cmd`). |
+| `--no-tests` | Run no tests; the summary says so. |
+| `--timeout SECONDS` | How long the tests may run (default 1800). |
+| `--allow-mixed` | Allow a fixup that touches more than one role (spec, tests, code/docs). |
+| `--show` | Show what a tidy would do, or did (next to the tag); change nothing. |
+
+`.sdlc/test-cmd` holds the test command on one line (`#` lines and blank lines are skipped). Commit it or git-ignore
+it: an untracked file makes the working tree dirty, and the tidy refuses a dirty tree.
+
+Exit codes: 0 after a tidy, and when there is nothing to tidy (no `fixup!` commits, or the branch is already tidied); 1 when it
+refuses (`sdlc-tidy: refused: <reason>` on stderr, nothing changed); 2 for a usage error (options must be spelled in full);
+130 when interrupted (nothing changed). It also refuses if the tag already exists, the working tree is not clean, a fixup
+matches no single earlier commit, or the branch has merge or `squash!`/`amend!` commits. With `--show`, the test flags are
+checked but never used, and no test runs.
+
+After a tidy it prints:
+
+```
+sdlc-tidy: tidied feature/x; raw history kept as sdlc/x/raw
+
+  * c5ce833 (HEAD -> feature/x) Document x
+  * fd4ff01 Implement x
+  * 32c9d9c Add tests for x
+  * adbeec5 Add spec for x
+  | * 4cc202c (tag: sdlc/x/raw) fixup! Implement x
+  | : … 5 more raw commits
+  | * 1f6fd8c Add spec for x
+  |/
+  o 4ee37c2 (main) base
+
+  7 commits → 4
+  final files identical to sdlc/x/raw ✓
+  tests: passed (python3 -m unittest discover -s tests)
+
+  fold map (tidy ← original + fixups):
+    adbeec5 ← 1f6fd8c + 29046d9  Add spec for x
+    32c9d9c ← 94c989c + d56f110  Add tests for x
+    fd4ff01 ← 9c68989 + 4cc202c  Implement x
+    c5ce833 ← 1e62a82  Document x
+
+  see it again:  git log --graph --oneline --boundary 4ee37c2..refs/heads/feature/x 4ee37c2..refs/tags/sdlc/x/raw --
+                 ~/.claude/bin/sdlc-tidy x --show
+  undo:          git reset --hard refs/tags/sdlc/x/raw
+  push (yours):  git push --force-with-lease origin refs/heads/feature/x
+                 git push origin refs/tags/sdlc/x/raw
+```
+
+To undo, run `git reset --hard refs/tags/sdlc/<slug>/raw`. It never pushes: the push commands are printed for the person.
+
 ## Install
 
 ```bash
@@ -107,7 +178,7 @@ cd sdlc-agents
 ./install.sh
 ```
 
-`install.sh` links the agents, skills and hooks into `~/.claude`, so `git pull` updates them. Anything already in the way is
+`install.sh` links the agents, skills, hooks and `bin/` scripts into `~/.claude`, so `git pull` updates them. Anything already in the way is
 moved to `~/.claude/backups/` first; nothing is deleted. `./install.sh --dry-run` shows what it would do. Then add the pipeline to your `~/.claude/CLAUDE.md` with one import line:
 
 ```
@@ -129,6 +200,18 @@ design the test suite
 
 - The guard sees tool calls, not intent: an agent could still change a test through a shell command (`sed -i`) instead
   of the Edit tool. The reviewer's check and the person at the gate are the second line.
+- The rule that denies `rebase`, `pull` and `sdlc-tidy` is a word match, not a shell parser, so it can be got around: a
+  word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, a glob
+  that drops a letter, or a file the agent wrote itself and named `sdlc-tidy` (the `--show` exception trusts the name).
+  The reviewer and the person at the gate are the second line here too.
+- Known issue: until the agents stop committing (the next change), a commit whose message mentions pull, rebase or
+  `sdlc-tidy` (for example "Add pull-to-refresh") is denied for an agent, and the orchestrator has to make it.
+- Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
+  branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
+  traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of
+  test files then does not hold); the printed push assumes the remote branch has the same name and is not pinned to the
+  raw commit; the printed `~/.claude/bin/sdlc-tidy` ignores `CLAUDE_CONFIG_DIR`. Details: [docs/specs/tidy-history.md](docs/specs/tidy-history.md),
+  "Known issues".
 - The run log records tokens, not money; prices per model are left to the reader.
 - Isolation is a git worktree, not a sandbox.
 - Built for one person working interactively in Claude Code; gates are answered in the session.

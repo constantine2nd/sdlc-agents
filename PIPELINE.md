@@ -52,7 +52,16 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
    and include its verdict and any breaking changes at gate 3.
 7. **sdlc-doc-writer**: pass the spec path and the base branch.
    → **GATE 3:** show me a summary: commits on the branch, R#/E# coverage, test results, the assumptions
-   made along the way, and docs changed. Don't push or open a PR. I do that (or the project's `/project-integrate`).
+   made along the way, and docs changed. If the branch has `fixup!` commits, add the preview from
+   `~/.claude/bin/sdlc-tidy <feature-slug> --show`. Don't push or open a PR. I do that (or the project's `/project-integrate`).
+8. **Tidy the history**, only if the branch has `fixup!` commits and only after my OK at gate 3: run
+   `~/.claude/bin/sdlc-tidy <feature-slug>` yourself, in the main session (sdlc agents may only run its `--show`; the
+   guard denies the rest).
+   It folds each fixup into its commit, keeps the raw history as the tag `sdlc/<feature-slug>/raw`, and moves the branch
+   only if the files are identical and the tests pass. It reads the test command from the project's `.sdlc/test-cmd`;
+   if there is none, pass the command the reviewer ran with `--test-cmd "<command>"`. Use `--no-tests` only if I ask.
+   Show me its summary as printed. If it refuses, show me the reason and stop: it changed nothing. Never run the push
+   commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints.
 
 ### Bug pipeline
 1. **sdlc-debugger, one step at a time** (its Process has 8 steps: reproduce, locate, root cause, regression test,
@@ -68,8 +77,9 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
    - If it couldn't reproduce the bug, or it reports a problem with an earlier step, stop and show me.
 2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**: pass the reviewer the base branch, the spec path if
    the debugger named a violated R#/E#, and the test strategy path if there is one. One fix round with both
-   lists, as in the feature pipeline, then **GATE:** a summary as in gate 3. If the debugger says a spec was
-   wrong, offer to update it with sdlc-spec-writer.
+   lists, as in the feature pipeline, then **GATE:** a summary as in gate 3, and the tidy as in feature step 8 (slug:
+   the spec's slug if the debugger named a spec, else the branch name after its last `/`). If the debugger says a spec
+   was wrong, offer to update it with sdlc-spec-writer.
 
 ### Throughout
 - Each agent only knows what you pass it. Give it the spec path and the facts it needs, not the whole conversation.
