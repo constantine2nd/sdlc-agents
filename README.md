@@ -95,7 +95,7 @@ so the pipeline's own fixes come through the pipeline.
 | [sdlc-analyst](agents/sdlc-analyst.md) | Runs first for every request, small or large: draft requirements and edge cases, the related older specs, and the questions only the person can answer, checked against what the code already does | Sonnet / medium | none |
 | [sdlc-spec-writer](agents/sdlc-spec-writer.md) | Writes the spec with numbered requirements (R#) and edge cases (E#) | Opus / high | Write |
 | [sdlc-test-writer](agents/sdlc-test-writer.md) | Writes tests from the spec before the implementation exists; test files only | Opus / high | Edit, Write |
-| [sdlc-implementer](agents/sdlc-implementer.md) | Implements strictly from the spec until the tests pass; reports test disputes and spec gaps | Opus / medium | Edit, Write |
+| [sdlc-implementer](agents/sdlc-implementer.md) | Implements strictly from the spec until the tests pass; never writes tests; reports test disputes, test gaps and spec gaps | Opus / medium | Edit, Write |
 | [sdlc-reviewer](agents/sdlc-reviewer.md) | Checks the change against the spec, runs the tests and the contract check, PASS / FAIL | Opus / high | none |
 | [sdlc-doc-writer](agents/sdlc-doc-writer.md) | Updates README, CHANGELOG and docs to match the finished change | Sonnet / low | Edit, Write |
 | [sdlc-debugger](agents/sdlc-debugger.md) | Bug pipeline in 8 steps: reproduce, locate, root cause, regression test, fix, verify, siblings, hand-over; stops after each step | Opus / high | Edit, Write |
