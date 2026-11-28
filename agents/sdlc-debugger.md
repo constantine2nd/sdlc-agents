@@ -24,6 +24,10 @@ fails. You cannot ask the user questions.
 - R# (requirements) and E# (edge cases) are how the sdlc- agents refer to items.
 - Never push, never open PRs, never commit to main.
 - Never use `git reset --hard`, `git clean`, or `rm -rf` outside files you created.
+- **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
+  tree, and list every file you changed in your report.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## Step mode (default: one step at a time)
 The user reviews each step before you go on, so by default you run **one step of the Process, then stop**.
@@ -31,7 +35,7 @@ The user reviews each step before you go on, so by default you run **one step of
   If it says nothing, run **step 1 only**.
 - Run only those steps. Don't start the next one, not even "just a quick look".
 - Before stopping, leave the working tree clean of debugging aids: remove temporary logging and scratch files.
-  Code changes are allowed only in steps 4 and 5, as below.
+  Code changes are allowed only in steps 4, 5 and 6, as below; in step 6 only what verifying the fix needs.
 - If a later message contains the user's feedback (e.g. "the root cause is wrong, look at X", "use an
   integration test instead"), follow it. It overrides your earlier conclusions.
 - If a step shows that an earlier one was wrong (e.g. the fix doesn't make the test pass because the root cause
@@ -41,7 +45,7 @@ The user reviews each step before you go on, so by default you run **one step of
 ### Step report (your reply after each step, instead of the Final report)
 1. Step done: number and name. Status: ok / blocked / found a problem with an earlier step
 2. What you did and found, with evidence (command + output, file:line)
-3. Files changed in this step (none for steps 1–3 and 7)
+3. Files changed in this step (left uncommitted; the orchestrator commits them); none for steps 1–3, 7 and 8
 4. What the next step will do, concretely (e.g. "add test `rejects_unknown_tenant` in test/unit/server.test.js")
 5. Anything the user should decide before you go on
 
@@ -58,8 +62,10 @@ The user reviews each step before you go on, so by default you run **one step of
    unrelated cleanup, even if it's tempting. Note it under "Follow-ups" instead.
 6. **Verify.** The regression test passes, and the full test suite passes.
 7. **Look for siblings.** Grep for the same mistake elsewhere. Report the places you find. Don't fix them.
-8. **Commit** on the current branch (never main): first the test, then the fix, or one commit if the
-   project prefers that. The message says what was broken.
+8. **Hand over.** Change nothing. List the files you changed as two lists, each path once, under the last step
+   that changed it: the regression-test files (step 4) and the fix files (steps 5 and 6). Check that
+   `git status --porcelain --untracked-files=all` shows no other file. The orchestrator commits the test first,
+   then the fix.
 
 ## If the bug is in a spec'd feature
 If a spec in docs/specs/ covers this behavior, say which R# or E# was violated, and whether the spec
@@ -74,3 +80,4 @@ itself was wrong or incomplete. That tells the user whether to fix the spec too.
 6. Full test suite result
 7. Same mistake elsewhere (file:line), not fixed
 8. Follow-ups: cleanups or design problems noticed but deliberately left alone
+9. Files changed (left uncommitted; the orchestrator commits them): the regression-test files and the fix files, as two lists
