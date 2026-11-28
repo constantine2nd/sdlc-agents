@@ -5,7 +5,8 @@ subagents. A request becomes numbered requirements, tests written by one agent, 
 independent review against the spec. A person decides at every gate.
 
 **People set the target, agents do the work, a person accepts the result.** No agent pushes, merges or opens a pull
-request, and that is enforced by a hook, not only asked for in a prompt.
+request, and a hook denies the usual ways of doing it, not only a prompt (a word match that can be got around: see
+[What it does not do yet](#what-it-does-not-do-yet)).
 
 I build my own software with it. One client platform alone has 18 specs with 78 tracked requirements and edge cases
 made this way.
@@ -49,8 +50,8 @@ flowchart TD
 | **Bounded loop** | One fix round with both review lists (spec review and /code-review) at once. A second failure stops the pipeline and goes to the person, no retries. |
 | **Parallel where it is safe** | When the spec fixes the interfaces, the test writer and the implementer run in parallel without reading each other's work. Spec review and code review run in parallel on the same commit. |
 | **A person decides** | Gates after the analyst, after the spec, after each debugging step and at the end. Gates 1 and 2 may go ahead on the analyst's recommendations unless a question touches money, data loss, privacy or security. |
-| **Clean history, raw kept** | Corrections made as `git commit --fixup` commits are folded into the commits they fix at the end, after the person's OK, by `sdlc-tidy`. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |
-| **Rules that must hold are hooks** | A `PreToolUse` hook denies, with a reason the agent sees: any push or pull request, a commit on main, and the implementer editing tests or the spec. Rules a hook cannot see (the test writer touching production code) are checked by the reviewer, and the pipeline stops if one is broken. |
+| **Clean history, raw kept** | The agents never commit; the orchestrator does, one commit per stage with a fixed subject (`spec: <slug>`, `tests: <slug>`, `feat: <slug>` or `fix: <slug>`, `docs: <slug>`), and every later correction as a `git commit --fixup` of that role's stage commit. At the end, after the person's OK, `sdlc-tidy` folds the fixups into the commits they fix. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |
+| **Rules that must hold are hooks** | A `PreToolUse` hook denies, with a reason the agent sees: any push or pull request, a commit on main, a commit by any agent other than the one-off setup agent, and the implementer editing tests or the spec. Rules a hook cannot see (the test writer touching production code) are checked by the reviewer, and the pipeline stops if one is broken. |
 | **Every stage leaves a record** | A stop hook appends one line per finished agent: model, start, end, tokens, verdict and summary. |
 | **Model per step** | Reading and writing docs on Sonnet; spec, tests, implementation, review and debugging on Opus, each with its own reasoning effort. |
 | **Least privilege by tool list** | Each agent gets only the tools its job needs: the analyst and the reviewer have no Edit or Write tool (they keep Bash, to read the code and run the tests). |
@@ -65,7 +66,7 @@ flowchart TD
 | [sdlc-implementer](agents/sdlc-implementer.md) | Implements strictly from the spec until the tests pass; reports test disputes and spec gaps | Opus / medium | Edit, Write |
 | [sdlc-reviewer](agents/sdlc-reviewer.md) | Checks the change against the spec, runs the tests and the contract check, PASS / FAIL | Opus / high | none |
 | [sdlc-doc-writer](agents/sdlc-doc-writer.md) | Updates README, CHANGELOG and docs to match the finished change | Sonnet / low | Edit, Write |
-| [sdlc-debugger](agents/sdlc-debugger.md) | Bug pipeline in 8 steps: reproduce, locate, root cause, regression test, fix, verify, siblings, commit; stops after each step | Opus / high | Edit, Write |
+| [sdlc-debugger](agents/sdlc-debugger.md) | Bug pipeline in 8 steps: reproduce, locate, root cause, regression test, fix, verify, siblings, hand-over; stops after each step | Opus / high | Edit, Write |
 | [sdlc-test-architect](agents/sdlc-test-architect.md) | Designs the test suite of an existing codebase (pyramid, risk map, regression policy) as one document | Opus / high | Write |
 | [sdlc-api-contract](agents/sdlc-api-contract.md) | Sets up REST API breaking-change detection in a repository once (committed OpenAPI spec, CI job with oasdiff) | Opus / high | Edit, Write |
 
@@ -82,13 +83,18 @@ flowchart TD
 Every agent declares two hooks in its own frontmatter, so they run only while an sdlc agent is working, never in the
 main session:
 
-- [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies `git push`, `gh pr create` / `merge` and `git commit` on
-  main or master for every sdlc agent. It also denies every sdlc agent `git rebase`, every `git pull`, and any
-  `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. It is a strict word rule, not a shell parser: a command
-  that mentions `rebase`, `sdlc-tidy` or `git … pull` is denied unless it is a plain read-only command (such as `cat`,
-  `grep` or `git log`), so a commit message that mentions them is denied too, on purpose. It denies the implementer
-  any edit to test files or `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a project can list its own regular
-  expressions in `.sdlc/test-paths`.
+- [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies every sdlc agent `git push`, `gh pr create` / `merge` and
+  a `git commit` on main or master. It denies `git commit` on any branch to every sdlc agent except
+  sdlc-api-contract, the one-off setup agent outside the pipelines: the orchestrator commits each stage (`spec:`,
+  `tests:`, `feat:`/`fix:`, `docs:`) and every later correction as a fixup. It also denies every sdlc agent
+  `git rebase`, every `git pull`, and any `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. These are
+  strict word rules, not a shell parser: with quotes and backslashes removed, a command that has the word `push`,
+  `commit` (for the agents that may not commit, and on main or master), `rebase` or `sdlc-tidy`, the word `git`
+  followed later by `pull`, or `gh` … `pr` … `create`/`merge` is denied unless it is a plain read-only command (such
+  as `cat`, `grep` or `git log`). Over-blocking is on purpose: `git stash push`, `git commit-graph` and a commit
+  message that mentions push, rebase or sdlc-tidy are denied too. It denies the implementer any edit to test files or
+  `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a
+  project can list its own regular expressions in `.sdlc/test-paths`.
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
   `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
   verdict and the first line of its report. It never blocks the agent from stopping.
@@ -204,8 +210,21 @@ design the test suite
   word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, a glob
   that drops a letter, or a file the agent wrote itself and named `sdlc-tidy` (the `--show` exception trusts the name).
   The reviewer and the person at the gate are the second line here too.
-- Known issue: until the agents stop committing (the next change), a commit whose message mentions pull, rebase or
-  `sdlc-tidy` (for example "Add pull-to-refresh") is denied for an agent, and the orchestrator has to make it.
+- The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
+  word built at run time, an alias (`git ci`) or a script that commits or pushes without naming it, and commands
+  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Also not caught,
+  because the word is not whole in the command text: a backslash-newline inside the word (`git com\` + newline +
+  `mit`, `git pu\` + newline + `sh`), `$'…'` or `$"…"` inside it (``git com$'m'it``) and brace expansion
+  (`git co{m,}mit`). Rule 1 does not catch `gh pr new` (an alias of `create`) or `gh api -X POST …/pulls`. Quotes
+  and backslashes that only wrap a whole word do not help, nor do git's own options, because only the word counts.
+  Over-blocking is the other side of this: a test command with `push` or `commit` as a word in a path or argument
+  (`go test ./internal/push/...`, `pytest tests/push/`) is denied, and so is a sdlc-api-contract commit message
+  that mentions pull (rule 4). Rule 2 reads the branch from the folder the command runs in, not from a `-C` path.
+  Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that HEAD
+  is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
+  rephrase, split or wrap a denied command to get past the guard, or reach its effect another way; Claude Code's
+  permission classifier, where it is enabled, and the orchestrator's HEAD check are the backstops. Details:
+  [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues".
 - Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
   branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
   traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of

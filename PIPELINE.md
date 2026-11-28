@@ -23,37 +23,91 @@ pyramid (target vs current per layer), the top risks, the top backlog items, and
 Wait for my approval before using the strategy in the pipelines. Backlog items go through the pipelines as normal:
 new coverage via sdlc-test-writer, known bugs via the bug pipeline.
 
+### Commits
+The sdlc agents don't commit: the guard denies it to all of them except sdlc-api-contract, a one-off setup agent
+outside the pipelines. The guard is a word match, not a shell parser, and can be got around (see the README's
+"What it does not do yet"); the HEAD check below is the backstop. You commit their work, in the main session.
+- **One commit per stage, with a fixed subject and no body.** Feature pipeline: `spec: <slug>` (spec writer),
+  `tests: <slug>` (test writer), `feat: <slug>` (implementer), `docs: <slug>` (doc writer). Bug pipeline:
+  `tests: <slug>` (the regression test), `fix: <slug>` (the fix), `docs: <slug>` (documentation files), and
+  `spec: <slug>` if the spec writer updates a spec. `<slug>` is the feature slug; in the bug pipeline, see its step 1.
+- **Slug rule.** Before the first commit of a run, check that the slug starts with a letter or digit, has only
+  letters, digits, `.`, `_` and `-`, and that `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds. If not,
+  stop and ask me for one.
+- **When.** Commit a stage when the pipeline moves past it; the steps below say where. While you stop to show me
+  something about an agent's work, leave that work uncommitted, and commit it once my answer lets the pipeline go on.
+  A run that changed no file gets no commit, never an empty one.
+- **Explicit paths only:** `git add -- <path>...` with the reported files that belong in that commit, then
+  `git commit -m "<subject>"`. Never `git add -A`, `git add .` or `git commit -a`. One role per commit.
+- **Check before each commit** that `git status --porcelain --untracked-files=all` lists exactly the reported files
+  that are not committed yet, and that HEAD is still the commit you made last (at the start: the branch tip when the
+  run began; after a tidy: the new branch tip). Otherwise (a file no report lists, a listed file with no change, a
+  commit you didn't make) stop and show me. Don't commit such files, and never rewrite or drop a commit you didn't
+  make.
+- **Every later change is a fixup.** Once a role has its stage commit, every further change from that role (a fix
+  round, a test dispute, a spec update, a change I ask for at a gate) is committed as `git commit --fixup=<hash>` of
+  that stage commit, never as a plain commit. A role's first change is always its stage commit, wherever it comes, so
+  a fixup always has a target. Commit each fixup right after the agent's run, before the next agent starts.
+- **Find a stage commit by its exact subject** (`<prefix>` is `spec`, `tests`, `feat`, `fix` or `docs`; `<base>` is
+  the base branch, `main` unless I named another):
+  `git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<prefix>: <slug>' '$2 == want { print $1 }'`
+  It must print exactly one hash. None or more than one: stop and show me.
+- **Why never a plain commit:** a plain commit after a stage commit that touches the same file makes the later fold
+  conflict, so sdlc-tidy refuses ("the rebase stopped at …") and the history can't be tidied without me.
+- **Roles by path**, as sdlc-tidy sorts them (paths from the repository root; the first match wins): spec, under
+  `docs/specs/`; tests, a match for a pattern in the project's `.sdlc/test-paths` or, without that file, the guard's
+  default test paths (`DEFAULT_TEST_PATHS` in `~/.claude/hooks/sdlc-agents/guard.py`: test folders, `*.test.*`,
+  `test_*.py`, `*_test.go`, `*Test.java`, …); docs, a file name starting with `README` or `CHANGELOG` in any folder,
+  or a path under the top-level `docs/` folder; code, everything else, other `*.md` files included.
+- **One sdlc-tidy role per commit:** spec, tests, or code and docs together. In the feature pipeline, the spec
+  writer's files must be spec, the test writer's tests, and the implementer's and the doc writer's code or docs. A
+  file outside its agent's role broke that agent's rules: stop and show me, and commit it only as I say. A fixup that
+  mixes roles then needs `--allow-mixed` for sdlc-tidy, `--show` included. In the bug pipeline, split by role (see
+  there).
+- **After committing fixups,** run `~/.claude/bin/sdlc-tidy <slug> --show` (with `--base <base>` if the base is not
+  main or master). If it refuses, show me the reason and stop.
+- **Hooks:** if a commit hook fails, show me its output and stop; never use `--no-verify`.
+- If a project's CLAUDE.md tells the agents to commit, the guard still denies it: commit as described here.
+
 ### Feature pipeline
 1. **sdlc-analyst**: pass my request word for word.
    → **GATE 1:** show me its questions (blocking ones first, with its recommendations) and the draft R#/E#.
    Wait for my answers. If it says the request is large, suggest how to split it.
 2. **sdlc-spec-writer**: pass the request, my answers, and the analyst's draft requirements.
    → **GATE 2:** show me the spec path, its R#/E# counts, the open questions and the assumptions. Wait for
-   my approval or changes. If I answer open questions, have the spec updated before going on.
+   my approval or changes. If I answer open questions, have the spec updated before going on. Once I approve,
+   commit `spec: <feature-slug>` (see Commits).
 3. **sdlc-test-writer**: pass the spec path, and the test strategy path if there is one. Tell it to put each test in
    the layer, folder and naming the strategy defines, and to cover the layers its Definition of Done asks for.
    Tell it not to build a reference implementation: it checks that its tests compile against the spec's interfaces
-   and fail for the right reason, run against the base branch in a separate git worktree. Continue only if the new
-   tests fail for the right reason and the existing tests still pass.
+   and fail for the right reason, run against the base branch in a separate git worktree outside the repository,
+   removed before it reports. Continue only if the new tests fail for the right reason and the existing tests still
+   pass; then commit `tests: <feature-slug>` (in parallel with step 4: see there).
 4. **sdlc-implementer**: pass the spec path. If its status is "blocked", or it reports test disputes or spec gaps,
-   stop and show them to me.
+   stop and show them to me. When it is done, commit `feat: <feature-slug>`.
    - **Steps 3 and 4 in parallel** when the spec fixes the interfaces the tests use (names, signatures, texts):
      the test-writer touches only test files, the implementer only production code, neither reads the other's
-     work. When both are done, run the tests: a failure is a code bug (back to the implementer) or a test/spec
-     dispute (show me). With a spec that leaves interfaces open, run them one after the other.
-5. **sdlc-reviewer** and 6. **/code-review**, **in parallel**, on the same commit.
+     work. When both are done, commit `tests: <feature-slug>` with the test writer's files, then
+     `feat: <feature-slug>` with the implementer's. Before the first of them, `git status` must list exactly the
+     files of both reports, with no file in both, every test-writer file in the tests role and no implementer file
+     in the spec or tests role (see Commits); otherwise stop and show me. Then run the tests: a failure is a code bug
+     (back to the implementer; its change is a fixup of `feat:`) or a test/spec dispute (show me). With a spec that
+     leaves interfaces open, run them one after the other.
+5. **sdlc-reviewer** and 6. **/code-review**, **in parallel**, on the same commit, with every change committed:
+   `git status --porcelain --untracked-files=all` prints nothing (otherwise stop and show me).
    - sdlc-reviewer: pass the spec path, the base branch, and the test strategy path if there is one. Tell it to
      check that new tests sit in the right layer and meet the strategy's Definition of Done.
    - /code-review on the branch.
    - Then one fix round: show me the confirmed /code-review findings together with the reviewer's verdict, and
-     once I agree, send both lists to sdlc-implementer at once. Review again (both, in parallel). If it still
-     fails, stop and show me.
+     once I agree, send both lists to sdlc-implementer at once. Commit its changes as a fixup of
+     `feat: <feature-slug>` (see Commits). Review again (both, in parallel). If it still fails, stop and show me.
    If the repo has an API contract (`.api-contract.yml` or a committed OpenAPI spec), also run **/mms-api-check**
    and include its verdict and any breaking changes at gate 3.
-7. **sdlc-doc-writer**: pass the spec path and the base branch.
-   → **GATE 3:** show me a summary: commits on the branch, R#/E# coverage, test results, the assumptions
-   made along the way, and docs changed. If the branch has `fixup!` commits, add the preview from
-   `~/.claude/bin/sdlc-tidy <feature-slug> --show`. Don't push or open a PR. I do that (or the project's `/project-integrate`).
+7. **sdlc-doc-writer**: pass the spec path and the base branch. Then commit `docs: <feature-slug>`.
+   → **GATE 3:** show me a summary: the commits on the branch (`git log --oneline <base>..HEAD`), R#/E# coverage,
+   test results, the assumptions made along the way, and docs changed. If the branch has `fixup!` commits, add the
+   preview from `~/.claude/bin/sdlc-tidy <feature-slug> --show`. Don't push or open a PR. I do that (or the
+   project's `/project-integrate`).
 8. **Tidy the history**, only if the branch has `fixup!` commits and only after my OK at gate 3: run
    `~/.claude/bin/sdlc-tidy <feature-slug>` yourself, in the main session (sdlc agents may only run its `--show`; the
    guard denies the rest).
@@ -61,11 +115,12 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
    only if the files are identical and the tests pass. It reads the test command from the project's `.sdlc/test-cmd`;
    if there is none, pass the command the reviewer ran with `--test-cmd "<command>"`. Use `--no-tests` only if I ask.
    Show me its summary as printed. If it refuses, show me the reason and stop: it changed nothing. Never run the push
-   commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints.
+   commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints. The stage commits have
+   the fixed subjects from Commits and every fixup names one of them, so each fixup folds into its own stage.
 
 ### Bug pipeline
 1. **sdlc-debugger, one step at a time** (its Process has 8 steps: reproduce, locate, root cause, regression test,
-   fix, verify, siblings, commit). Pass the symptom, how to trigger it, any logs, the test strategy path if there
+   fix, verify, siblings, hand-over). Pass the symptom, how to trigger it, any logs, the test strategy path if there
    is one, and "step 1". Tell it to follow the strategy's regression policy: the regression test goes at the lowest
    layer that would have caught the bug.
    → **GATE after every step:** show me its step report (what it found, with evidence, files changed, what
@@ -75,11 +130,31 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
    - If I say "run to the end", "skip the stops" or "run to step N", pass that ("all steps" / "steps N-M")
      and stop only where I said.
    - If it couldn't reproduce the bug, or it reports a problem with an earlier step, stop and show me.
-2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**: pass the reviewer the base branch, the spec path if
-   the debugger named a violated R#/E#, and the test strategy path if there is one. One fix round with both
-   lists, as in the feature pipeline, then **GATE:** a summary as in gate 3, and the tidy as in feature step 8 (slug:
-   the spec's slug if the debugger named a spec, else the branch name after its last `/`). If the debugger says a spec
-   was wrong, offer to update it with sdlc-spec-writer.
+   - **Commits** (see Commits).
+     - **Slug**, fixed before the first commit of the run. Start from the spec's slug if the debugger has named a
+       spec by then, else the branch name after its last `/`. Use the first of `<stem>`, `<stem>-fix`,
+       `<stem>-fix-2`, `<stem>-fix-3`, … that no stage commit in `<base>..HEAD` uses (no subject
+       `<prefix>: <candidate>`), for which the tag `sdlc/<candidate>/raw` does not exist
+       (`git rev-parse -q --verify refs/tags/sdlc/<candidate>/raw` fails), and that passes the slug rule. Use it for
+       every commit of the run and for the tidy.
+     - **Roles by path** (see Commits): tests files go to `tests: <slug>`, docs files to `docs: <slug>`, code files
+       to `fix: <slug>`. A spec file changed by the debugger: stop and show me.
+     - **When.** When you move on after a debugger run (my go-ahead at a step gate, or the end of a run I told you
+       not to stop in), commit what is due and not committed yet, in this order: `tests: <slug>` once step 4 is done
+       (the tests files changed so far), then `fix: <slug>` once step 6 is done (the code files from steps 4 to 6),
+       then `docs: <slug>` (the docs files from steps 4 to 6, if any). A change to a file that is already in a
+       commit is a fixup of that commit's role, for example a step-6 change to the regression test is a fixup of
+       `tests: <slug>`. If no step-4 file is a tests file, stop and show me before committing: the regression test
+       must sit in a test path (or the project adds its path to `.sdlc/test-paths`).
+     - Take the file lists from the step reports, or from the step-8 hand-over after a run of several steps. The
+       hand-over lists each file once, under the last step that changed it; the role still comes from the path.
+2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**, on a clean tree as in feature step 5: pass the reviewer
+   the base branch, the spec path if the debugger named a violated R#/E#, and the test strategy path if there is
+   one. One fix round with both lists, as in the feature pipeline. Its changes are fixups split by role (see
+   Commits): test files of `tests: <slug>`, documentation files of `docs: <slug>`, the rest of `fix: <slug>` (a role
+   with no commit yet gets its stage commit instead). Then **GATE:** a summary as in gate 3, and the tidy as in
+   feature step 8 (slug: the one the commits use). If the debugger says a spec was wrong, offer to update it with
+   sdlc-spec-writer.
 
 ### Throughout
 - Each agent only knows what you pass it. Give it the spec path and the facts it needs, not the whole conversation.
@@ -87,8 +162,8 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
   implementer, debugger and reviewer stay on the default (Opus).
 - After each stage, report in 2–4 lines: the stage, its status, and anything I need to know. Keep the full
   agent reports for the gates or when I ask.
-- If an agent goes against its own rules (e.g. the implementer edited tests, or the test-writer touched code),
-  stop and tell me. Don't continue as if nothing happened.
+- If an agent goes against its own rules (e.g. the implementer edited tests, the test-writer touched code, or an
+  agent committed), stop and tell me. Don't continue as if nothing happened.
 - Never skip a gate, even when everything looks fine. At gates 1 and 2: when every question has a
   recommendation and none touches money, data loss, privacy or security, you may go on with the recommendations
   and list each choice in the stage report, so I can correct it. Otherwise wait for my answers.

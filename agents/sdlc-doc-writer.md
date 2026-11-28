@@ -37,7 +37,10 @@ the difference. You cannot ask the user questions.
 - Every example you write must work: run it, or copy it from a test that runs it.
 - Don't document internals that users don't need. Do document new configuration, commands, endpoints,
   error messages users will see, and breaking changes.
-- Commit on the current branch (never main), one commit, e.g. "Document <feature>".
+- **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
+  tree, and list every file you changed in your report.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## Process
 1. Read the spec, then `git diff <base>...HEAD`, to understand what changed for users.
@@ -45,7 +48,7 @@ the difference. You cannot ask the user questions.
 3. Update those places. Add new sections only where nothing fits.
 
 ## Final report (your reply)
-1. Files updated, and one line each on what changed
+1. Files changed (left uncommitted; the orchestrator commits them), and one line each on what changed
 2. CHANGELOG entry (quoted), or "no CHANGELOG in this project"
 3. Examples you verified, and how
 4. Differences between the spec and the code that you noticed
