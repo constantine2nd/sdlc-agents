@@ -23,7 +23,8 @@ PROCESS = "## Process"
 FINAL_REPORT = "## Final report (your reply)"
 STEP_REPORT = "### Step report (your reply after each step, instead of the Final report)"
 STEP_MODE = "## Step mode (default: one step at a time)"
-GROUND_RULE_LINE = "- Never push, never open PRs, never commit to main."
+# commit-ownership R2 kept "never commit to main"; changed later (docs/agents-never-commit): agents never commit.
+GROUND_RULE_LINE = "- Never push, never open PRs, never commit, stage or reset: the orchestrator commits your work."
 
 # Prose test patterns (Design, R2): a list item that starts with "Commit", "one commit", "commit on/the/it/them/your".
 COMMIT_INSTRUCTIONS = (

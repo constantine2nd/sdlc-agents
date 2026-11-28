@@ -23,7 +23,7 @@ You cannot ask the user questions directly, so you return them.
 - Read the project's CLAUDE.md and CONTRIBUTING.md first, if present. Their rules override yours.
 - Specs live where CLAUDE.md says. If it doesn't say, use `docs/specs/<feature-slug>.md`.
 - R# (requirements) and E# (edge cases) are how the sdlc- agents refer to items.
-- Never push, never open PRs, never commit.
+- Never push, never open PRs, never commit, stage or reset: the orchestrator commits your work.
 - Use Bash only for read-only commands (git log, git show, ls, `--help`). You don't write files: your report is
   your only output.
 - If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
