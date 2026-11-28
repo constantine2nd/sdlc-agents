@@ -283,7 +283,7 @@ class Pipeline(unittest.TestCase):
 
 
 class Readme(unittest.TestCase):
-    # Covers: R22, R27, E42 (A2, A3, G3); followups-guard-tidy R12
+    # Covers: R22, R27, E42 (A2, A3, G3); followups-guard-tidy R12 (A1: changed)
     def test_readme_describes_commit_ownership(self):
         text = read("README.md")
         hooks = section(text, "## Hooks and run log")
@@ -294,7 +294,10 @@ class Readme(unittest.TestCase):
                        "A test command such as `pytest tests/push/` passes",
                        "the implementer may edit `docs/testing/*.md`",
                        "every edit by the implementer is denied",
-                       "guard error"):
+                       "guard error",
+                       # followups-guard-tidy A1 (R2, R3)
+                       "They read the command twice",
+                       "a word that may run git"):
             self.assertIn(phrase, hooks)
         # followups-guard-tidy R12: the "Rules that must hold are hooks" row
         self.assertIn("It fails closed: a call it cannot check is denied.", section(text, "## Design rules"))
@@ -322,7 +325,11 @@ class Readme(unittest.TestCase):
                        "Rule 1 catches `gh pr new` and every `gh api … pulls` call",
                        "`pytest tests/push/ && git status`",
                        "`gh pr list --search new`",
-                       "[docs/specs/followups-guard-tidy.md](docs/specs/followups-guard-tidy.md)"):
+                       "[docs/specs/followups-guard-tidy.md](docs/specs/followups-guard-tidy.md)",
+                       # followups-guard-tidy A1 (R2, R3, finding 11)
+                       "it also reads the text with every newline kept",
+                       "`pytest tests/push/*.py`",
+                       "`gh repo sync`, `gh pr reopen`"):
             self.assertIn(phrase, limits)
         for gone in ("Quoted values, git's own options and line continuations do not help",  # G3: false, see K2, K3
                      "it has no section titled",  # G3
@@ -330,9 +337,18 @@ class Readme(unittest.TestCase):
                      "The rules that deny `git push` and `git commit` match `git`",  # A3: the A2 bullet is replaced
                      "with quoted values",  # A3
                      "Rule 1 does not catch `gh pr new`",  # followups-guard-tidy R12: now caught
-                     "(`go test ./internal/push/...`, `pytest tests/push/`) is denied"):  # followups-guard-tidy R3
+                     "(`go test ./internal/push/...`, `pytest tests/push/`) is denied",  # followups-guard-tidy R3
+                     "(or any `$` or backtick), so `docker push`"):  # followups-guard-tidy A1: more signs now
             self.assertNotIn(gone, limits)
         self.assertNotIn("Known issues in `sdlc-tidy`", text)  # followups-guard-tidy R12: the bullet is removed
+
+    def test_readme_lists_the_remaining_limits(self):  # Covers: R12 (followups-guard-tidy A1)
+        limits = section(read("README.md"), "## What it does not do yet")
+        for phrase in ("rule 3 covers only the edit tools, not writes through Bash",
+                       "`.sdlc/test-paths` itself is not a test path",
+                       "a graphical helper may still show a dialog during the check",
+                       "does not pass the guard's `--show` exception"):
+            self.assertIn(phrase, limits)
 
     def test_readme_says_agents_do_not_work_around_a_denial(self):  # Covers: R26, E24 (A1, A3 text, G3)
         limits = section(read("README.md"), "## What it does not do yet")

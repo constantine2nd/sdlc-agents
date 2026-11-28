@@ -174,12 +174,14 @@ class GuardFunctions(unittest.TestCase):
             self.guard.test_patterns(project)
         return str(caught.exception)
 
-    def test_test_patterns_raises_bad_test_paths(self):  # Covers: R8, E13
+    def test_test_patterns_raises_bad_test_paths(self):  # Covers: R8, E13 (A1: one BOM case added)
         self.assertTrue(issubclass(self.guard.BadTestPaths, Exception))
         cases = [
             ("invalid regex on line 3", lambda p: write_test_paths(p, b"# c\n^checks/\n(\n"),
              f".sdlc/test-paths line 3 is not a valid regular expression ({regex_error('(')})"),
             ("not UTF-8 on line 2", lambda p: write_test_paths(p, b"^a/\n\xff\n"),
+             ".sdlc/test-paths line 2 is not valid UTF-8"),
+            ("a leading BOM keeps the line numbers (A1)", lambda p: write_test_paths(p, b"\xef\xbb\xbf^a/\n\xff\n"),
              ".sdlc/test-paths line 2 is not valid UTF-8"),
             ("the first bad line counts, blank and # lines included", lambda p: write_test_paths(p, b"\n# x\n\n[\n(\n"),
              f".sdlc/test-paths line 4 is not a valid regular expression ({regex_error('[')})"),
@@ -205,7 +207,7 @@ class GuardFunctions(unittest.TestCase):
             finally:
                 os.chmod(path, 0o644)
 
-    def test_usable_test_paths_files(self):  # Covers: R7, R8, E13
+    def test_usable_test_paths_files(self):  # Covers: R7, R8, E13 (A1: one BOM subtest added)
         g = self.guard
         matches = lambda patterns, path: any(p.search(path) for p in patterns)
         for name, data in (("empty", b""), ("only # and blank lines", b"# nothing yet\n\n   \n# later\n")):
@@ -225,6 +227,12 @@ class GuardFunctions(unittest.TestCase):
                 f.write(b"^checks/\n")
             os.makedirs(os.path.join(project, ".sdlc"))
             os.symlink(target, os.path.join(project, ".sdlc", "test-paths"))
+            patterns = g.test_patterns(project)
+            self.assertTrue(matches(patterns, "checks/a.js"))
+            self.assertFalse(matches(patterns, "tests/test_x.py"))
+        with self.subTest("a leading UTF-8 BOM is not part of the first pattern (A1)"), \
+                tempfile.TemporaryDirectory() as project:
+            write_test_paths(project, b"\xef\xbb\xbf^checks/\n")
             patterns = g.test_patterns(project)
             self.assertTrue(matches(patterns, "checks/a.js"))
             self.assertFalse(matches(patterns, "tests/test_x.py"))
@@ -480,16 +488,47 @@ class GuardBash(unittest.TestCase):
                     else:
                         raise AssertionError(f"unknown rule {rule!r}")
 
-    def test_line_continuations_inside_a_word_are_denied(self):  # Covers: R1, R2, E1, E2
+    def test_line_continuations_inside_a_word_are_denied(self):  # Covers: R1, R2, E1, E2 (A1: changed)
         with GitRepo("feature/x") as repo:
             self.assertDecisions("rule 5", ("git com\\\nmit -m x",), repo)
             self.assertDecisions("rule 1", ("git pu\\\nsh", "g\\\nit push",
-                                            "echo a\\\\\ngit push"),  # E1: an even run is no continuation
+                                            "echo a\\\\\ngit push",  # E1: an even run is no continuation
+                                            # E1 (A1): the second text keeps the newline: an accepted over-block
+                                            "echo a\\\ngit push", "echo a\\\\\\\ngit push"),
                                  repo)
             self.assertDecisions("rule 4", ("git reb\\\nase main", "sdlc-ti\\\ndy x", "git pu\\\nll"), repo)
-            # E1: odd runs are continuations, so the shell reads `agit` (and `xcommit`): no git word, no decision
-            self.assertDecisions(None, ("echo a\\\ngit push", "echo a\\\\\\\ngit push", "x\\\ncommit"), repo,
-                                 agents=ALL_SDLC)
+            # E1: the shell reads `xcommit`, and neither text has a sign that git may run: no decision
+            self.assertDecisions(None, ("x\\\ncommit",), repo, agents=ALL_SDLC)
+
+    def test_a_backslash_ending_a_comment_hides_nothing(self):  # Covers: R2, E29 (A1)
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 1", ("echo hi # x\\\ngit push",
+                                            "# x\\\ngit pu\\\nsh"),  # push from one text, git from the other
+                                 repo)
+            self.assertDecisions("rule 5", ("echo hi # x\\\ngit commit -m y",), repo)
+            self.assertDecisions(None, ("echo hi # x\\\ngit commit -m y",), repo, agents=("sdlc-api-contract",))
+            self.assertDecisions("rule 4", ("echo hi # x\\\ngit pull",), repo)
+
+    def test_signs_of_git_built_at_run_time_count(self):  # Covers: R3, E30 (A1)
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 1", (
+                "g[i]t push", "gi{t,} push", r"printf '\x67it push' | sh", "echo push | xargs hub",
+                "echo push | xargs sh -c 'hub \"$0\"'", "python3 -c \"import os; os.system('gi'+'t push')\"",
+                "node -e \"require('child_process').execSync('gi'+'t push')\"", "eval hub push"), repo)
+            rule5 = ("g?t commit -m x", "python3 -c \"import os; os.system('gi'+'t commit -m x')\"")
+            self.assertDecisions("rule 5", rule5, repo)
+            self.assertDecisions(None, rule5, repo, agents=("sdlc-api-contract",))  # it may commit
+
+    def test_run_time_signs_over_block_by_design(self):  # Covers: R3, E31 (A1)
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 1", ("pytest tests/push/*.py", "bash scripts/test.sh tests/push",
+                                            "set -e; make push", "make -e push", "pytest -c setup.cfg tests/push",
+                                            "./scripts/push.sh"), repo)
+            self.assertDecisions("rule 5", ("pytest tests/commit/*",), repo)
+            self.assertDecisions(None, ("ls tests/push/*",  # a read-only use
+                                        "npm run push -- --ci",  # --ci is not -c
+                                        "make -C build push",  # -C is upper case
+                                        "python3 -m pytest tests/push", "pytest -k push"), repo, agents=ALL_SDLC)
 
     def test_dollar_quotes_inside_a_word_are_denied(self):  # Covers: R1, R2, E2
         with GitRepo("feature/x") as repo:
