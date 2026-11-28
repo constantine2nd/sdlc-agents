@@ -1,10 +1,18 @@
 # The orchestrator commits each stage; the agents don't commit
-Status: approved at gate 2; Amendment 1 (no work-arounds of a guard denial) · Author: sdlc-spec-writer · Date: 2026-11-28
+Status: approved at gate 2; Amendment 1 (no work-arounds of a guard denial); Amendment 2 (fix round after review) · Author: sdlc-spec-writer · Date: 2026-11-28
 
 Amendment 1 adds R25, R26, E24, E25, two test-plan rows and the "Amendment 1" section. It changes R5, one goal, one
 non-goal, the Files table and one acceptance criterion. Changed or new items are marked (A1). The user answered
 Amendment 1's open question 4: R25 is two lines, the second one saying that the Read, Grep or Glob tool is not a
 work-around.
+
+Amendment 2 is the fix round after both reviews, at 46be149. It adds R27-R30, E26-E38, five test-plan rows and the
+"Amendment 2" section. It changes these items:
+- the requirements R4, R9, R11, R12, R16, R20, R22 and R25;
+- the guard design, the debugger text, the PIPELINE.md Commits section, its parallel step and its bug-pipeline
+  commits, and the README limits bullet;
+- several test rows, one non-goal, and the acceptance criteria.
+Changed or new items are marked (A2).
 
 ## Summary
 The pipeline agents stop committing. The orchestrator (the main Claude Code session) commits each stage's work as one
@@ -50,6 +58,23 @@ change `bin/sdlc-tidy`.
   and `grep -n "git commit" README.md`. It does not match `git --no-pager commit`, `git 2>/dev/null commit`,
   `git-commit`, `/usr/lib/git-core/git-commit`, `git -c alias.ci=commit ci`, `git ci`, `git merge`, `git cherry-pick`,
   `git revert`, `git am`, `git stash`, `git add`, `git reset` or `git log --grep commit`.
+- (A2) **Review findings at 46be149** (stage commits 1d31d93, fcb0036, b8f0269, fixups c9cb70c, fcec6be, 46be149; 115
+  tests pass; the spec review passed). The guard and its test harness:
+  - At hooks/guard.py:26-27, `PUSH_OR_PR` and `COMMIT` share the prefix `-[cC]\s+\S+`, which stops at the first space
+    of a quoted value. So `git -C "/home/u/Marko Milic/CV" commit -m x` and `git -c user.name="A B" commit -m x` get
+    no decision from rules 2 and 5, and the same holds for `push` and rule 1.
+  - tests/test_hooks.py:14-17 starts guard.py with the full `os.environ`, although a clean `GIT_ENV` exists
+    (tests/test_hooks.py:39-40), so an inherited `GIT_DIR` changes what `current_branch` sees.
+
+  PIPELINE.md:
+  - The bug pipeline takes `fix:` from the step-5 files only (PIPELINE.md:122-129).
+  - It sorts files by name, with `*.md` as documentation, which puts this repo's agents/*.md and PIPELINE.md (its
+    code) into `docs:`.
+  - It reuses the feature's slug on a feature branch, which gives a second `tests: <slug>`.
+  - Its slug rule accepts slugs sdlc-tidy rejects (PIPELINE.md:33).
+
+  The debugger file allows code changes only in steps 4 and 5 (agents/sdlc-debugger.md:38). Its step-report item 3
+  leaves step 6 open, and its hand-over lists only step-5 fix files (agents/sdlc-debugger.md:65-67).
 - **Guard tests.** tests/test_hooks.py runs guard.py as a subprocess (tests/test_hooks.py:14-23). `GitRepo(branch)`
   makes a throwaway repo (:26-38). `GuardBash.bash` (:42-44) returns only the decision. Today's commit tests are
   `test_commit_on_main_is_denied` (:63-65) and `test_commit_on_a_feature_branch_passes` (:67-69). The latter uses
@@ -76,7 +101,8 @@ change `bin/sdlc-tidy`.
   non-fixup commit comes first (bin/sdlc-tidy:306-317). `git commit --fixup=<hash of "tests: x">` writes the subject
   `fixup! tests: x` (checked with git 2.34.1), which matches `tests: x` exactly. The fixed subjects all contain a space,
   so the hash form (bin/sdlc-tidy:318) never applies to them. Its roles are spec, tests and code/docs (bin/sdlc-tidy:42-43),
-  sorted with guard.py's `test_patterns` (bin/sdlc-tidy:266-272).
+  sorted with guard.py's `test_patterns` (bin/sdlc-tidy:266-272). Its slug check is: no `/`, not starting with `-`,
+  and `git check-ref-format refs/tags/sdlc/<slug>/raw` (bin/sdlc-tidy:163-169).
 - **A stage-commit lookup with `git log --grep` is not exact.** In a scratch repo with git 2.34.1,
   `git log --format=%H --grep='^tests: x$' main..HEAD --` also returned a commit whose subject was `feat: x-more` and
   whose body had the line `tests: x`, because `--grep` matches any line of the message. An exact comparison of `%s`
@@ -96,16 +122,20 @@ Goals
 - (A1) Every agent file tells the agent not to rephrase, split or wrap a denied command, and to stop and report the
   denial instead. It also says that using the Read, Grep or Glob tool instead of a denied read-only command is not a
   work-around.
+- (A2) The push and commit rules see git's own options before the command, quoted values included. The bug pipeline
+  sorts files by role the way sdlc-tidy does, and its slug never clashes with a slug already on the branch.
 
 Non-goals (do not build these)
 - No change to bin/sdlc-tidy. The M19 hint about plain commits goes to a follow-up branch.
-- No change to rule 4, to rule 1, or to rule 2's behaviour, and no word-based reading for rules 1 and 2 (Q5 of
-  tidy-history stays open).
+- (A2) No change to rule 4, and no change to the logic or reasons of rules 1 and 2. No word-based reading for rules
+  1 and 2 (Q5 of tidy-history stays open). Rules 1 and 2 do get the wider git-option prefix of R27, because they share
+  it with rule 5.
 - (A1) No change to the analyst, spec writer, reviewer, test architect or sdlc-api-contract agent files, other than the
   two R25 lines.
 - No commit helper script, no hook check of commit subjects, and no run-log change.
 - No guard rule for `git add`, `git reset`, `git stash`, `git merge`, `git cherry-pick`, `git revert` or `git am`.
 - (A1) No guard change for Amendment 1: the work-around rule is a prompt rule only.
+- (A2) No `.sdlc/doc-paths` file or other new configuration: the documentation role has a fixed definition (R28).
 - No change to install.sh, .github/workflows/test.yml or docs/specs/tidy-history.md (its K1 stays as the record).
 - No renumbering of the feature-pipeline steps: the tidy stays "step 8", which test_tidy.py checks.
 
@@ -119,9 +149,10 @@ R2. None of these four files may tell the agent to commit. These lines are remov
     commit to main." stays in all four.
 R3. The final report of each of the four agents, and the debugger's step report, must contain the phrase
     `(left uncommitted; the orchestrator commits them)` in a "files changed" item (Design, "Agent files").
-R4. The debugger's step 8 must be "Hand over", with the exact text in Design. It lists the regression-test files
-    (step 4) and the fix files (step 5) as two lists and changes nothing. Step-report item 3 says that steps 1–3, 7 and
-    8 change no files.
+R4. (A2) The debugger's step 8 must be "Hand over", with the exact text in Design. It lists the regression-test files
+    (step 4) and the fix files (steps 5 and 6) as two lists and changes nothing. Step-report item 3 says that steps
+    1–3, 7 and 8 change no files. Its step-mode rule allows code changes in steps 4, 5 and 6, in step 6 only what
+    verifying the fix needs.
 R5. (A1) agents/sdlc-api-contract.md keeps its commit instructions. Its only change is the two R25 lines. It is the
     only sdlc agent that may commit.
 
@@ -140,8 +171,12 @@ R8. The main session (empty `agent_type`) and agents whose name does not start w
 PIPELINE.md
 R9. PIPELINE.md must have a new section `### Commits` (exact text in Design). It defines one commit per stage with a
     fixed subject and no body: `spec: <slug>`, `tests: <slug>`, `feat: <slug>`, `docs: <slug>` (feature pipeline) and
-    `tests: <slug>`, `fix: <slug>`, `docs: <slug>`, `spec: <slug>` (bug pipeline). A slug with a character other than
-    letters, digits, `.`, `_` and `-` stops the run with a request for a slug.
+    `tests: <slug>`, `fix: <slug>`, `docs: <slug>`, `spec: <slug>` (bug pipeline). (A2) Before the first commit of a
+    run, the orchestrator checks the slug:
+    - it starts with a letter or digit;
+    - it has only letters, digits, `.`, `_` and `-`;
+    - `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds.
+    If any check fails, it stops and asks for a slug.
 R10. Stage commits are made when the pipeline moves past the stage: `spec:` after the approval at gate 2, `tests:` when
     step 3 is accepted, `feat:` when step 4 is done, `docs:` after step 7. While the orchestrator stops to show the person
     something about an agent's work, that work stays uncommitted until the person's answer lets the pipeline go on. A
@@ -149,11 +184,12 @@ R10. Stage commits are made when the pipeline moves past the stage: `spec:` afte
 R11. Commits use explicit paths only (`git add -- <path>...`, then `git commit -m "<subject>"`), never `git add -A`,
     `git add .` or `git commit -a`, with one role per commit. In parallel steps 3 and 4, the test writer's files and the
     implementer's files go into `tests:` and then `feat:`. Before the first of the two, `git status` must list exactly
-    the files of both reports, with no file in both.
-R12. Before each commit, `git status --porcelain --untracked-files=all` must list exactly the files in the agent's
-    report, and HEAD must still be the commit the orchestrator made last (at the start: the branch tip when the run
-    began). Otherwise the orchestrator stops and shows the person. It commits none of the unexpected files, and never
-    rewrites or drops a commit it didn't make.
+    the files of both reports, with no file in both. (A2) Every test-writer file must also be in the tests role, and no
+    implementer file in the spec or tests role (R28).
+R12. (A2) Before each commit, `git status --porcelain --untracked-files=all` must list exactly the reported files that
+    are not committed yet. HEAD must still be the commit the orchestrator made last: at the start of the run, the
+    branch tip; after a tidy, the new branch tip. Otherwise the orchestrator stops and shows the person. It commits none
+    of the unexpected files, and never rewrites or drops a commit it didn't make.
 R13. Once a role has its stage commit, every further change from that role (fix round, test dispute, spec update, a
     change asked for at a gate) is committed as `git commit --fixup=<hash>` of that stage commit, right after the
     agent's run. A role's first change is always its stage commit, wherever it comes.
@@ -162,22 +198,29 @@ R14. The orchestrator finds a stage commit with exactly this command, on one lin
     It must print exactly one hash. With none or more than one, the orchestrator stops and shows the person.
 R15. PIPELINE.md must explain why a later change is never a plain commit: a plain commit after a stage commit that
     touches the same file makes the later fold conflict, so sdlc-tidy refuses.
-R16. A fixup holds files of one sdlc-tidy role only (spec, tests, code/docs). In the feature pipeline, an agent's change
-    that spans two roles stops the run. It is committed as one mixed fixup only if the person says so, and then
-    `--allow-mixed` is passed to sdlc-tidy, `--show` included.
+R16. (A2) Every commit holds files of one sdlc-tidy role only, by R28. In the feature pipeline, a file outside its
+    agent's role stops the run. It is committed only as the person says. A fixup that mixes roles then needs
+    `--allow-mixed` for sdlc-tidy, `--show` included.
 R17. After committing fixups, the orchestrator runs `~/.claude/bin/sdlc-tidy <slug> --show`. A refusal stops the run.
 R18. A failing commit hook stops the run; `--no-verify` is never used. If a project's CLAUDE.md tells the agents to
     commit, the guard still denies it, and the orchestrator commits as PIPELINE.md says.
 R19. sdlc-reviewer and /code-review (feature steps 5-6, bug steps 2-3) start only when
     `git status --porcelain --untracked-files=all` prints nothing.
-R20. Bug pipeline: one slug for the whole run, fixed at the first commit (the spec's slug if the debugger has named a
-    spec by then, else the branch name after its last `/`), and used for the tidy too. After a debugger run the
-    pipeline moves on from (the person's go-ahead at a step gate, or the end of a run without stops), the orchestrator
-    commits what is due and not yet committed, in this order: `tests: <slug>` once step 4 is done, `fix: <slug>` once
-    step 6 is done (the step-5 files that are not documentation), then `docs: <slug>` (the step-5 documentation
-    files). The file lists come from the step reports or from the step-8 hand-over. Fix-round changes are fixups
-    split by file: test files of `tests:`, documentation files of `docs:`, the rest of `fix:`. A role with no commit
-    yet gets its stage commit. The process list in PIPELINE.md says "hand-over" instead of "commit".
+R20. (A2) Bug pipeline:
+    - **Slug.** The slug follows R29 and is used for every commit of the run and for the tidy.
+    - **Roles.** Files are sorted by R28: tests → `tests: <slug>`, docs → `docs: <slug>`, code → `fix: <slug>`. A
+      spec-role file changed by the debugger stops the run.
+    - **Commit points.** After a debugger run the pipeline moves on from (the person's go-ahead at a step gate, or the
+      end of a run without stops), the orchestrator commits what is due and not yet committed, in this order:
+      1. `tests: <slug>` once step 4 is done: the test-role files changed so far;
+      2. `fix: <slug>` once step 6 is done: the code-role files from steps 4 to 6;
+      3. `docs: <slug>`: the docs-role files from steps 4 to 6.
+    - **Changes to committed files.** A change to a file that is already in a commit is a fixup of that commit's
+      role. For example, a step-6 change to the regression test is a fixup of `tests: <slug>`.
+    - **No test-role file.** If no step-4 file is in the tests role, the run stops before the first commit.
+    - **File lists.** They come from the step reports, or from the step-8 hand-over. Fix-round changes are fixups split
+      by role. A role with no commit yet gets its stage commit.
+    - **Process list.** PIPELINE.md says "hand-over" instead of "commit".
 R21. Feature pipeline text: the gate-3 summary lists the commits with `git log --oneline <base>..HEAD`. Step 3 tells
     the test writer to use a worktree outside the repository and remove it before it reports. Step 8 says that each
     fixup folds into its own stage. "Throughout" names "an agent committed" as a broken rule. The existing phrases
@@ -189,36 +232,69 @@ R22. README.md must (exact text in Design):
     - add the commit denial to the "Rules that must hold are hooks" row;
     - change the debugger row's step list to end with "siblings, hand-over";
     - remove the K1 bullet ("Known issue: until the agents stop committing …");
-    - add a bullet to "What it does not do yet" on the limits of rule 5.
+    - add a bullet to "What it does not do yet" on the limits of rule 5 (A2: and of rule 1, with the R27 wording).
 Tests and compatibility
 R23. The new and changed tests follow tidy-history R25: no network, no global git identity, and no global or system
     git config. `python -m unittest discover -s tests -v` picks them up with no CI change.
 R24. sdlc-tidy must fold fixups made with `git commit --fixup=<hash>` of the fixed-subject stage commits, in both the
     feature and the bug layout, with no change to bin/sdlc-tidy.
 Amendment 1
-R25. (A1) Every agent file in agents/ (all nine) must contain these two lines, each exactly once and each a whole line
-    (not wrapped). GUARD_RULE comes first and GUARD_RULE_READ on the very next line, as the last two bullets of the
-    section given in Design, "Guard work-around rule":
-    - GUARD_RULE: `- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.`
-    - GUARD_RULE_READ: `- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.`
+R25. (A1, A2) Every agent file in agents/ (all nine) must contain these two lines, each exactly once and each a whole
+    line (not wrapped). GUARD_RULE comes first and GUARD_RULE_READ on the very next line, as the last two bullets of
+    the section given in Design, "Guard work-around rule". A2 replaces both lines (spec review W1 and W2):
+    - GUARD_RULE: `- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.`
+    - GUARD_RULE_READ: `- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.`
 R26. (A1) README.md's rule-5 limits bullet in "What it does not do yet" must end with the sentence README_A1:
     `Every agent is also told not to rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the backstops.`
+Amendment 2
+R27. (A2) In hooks/guard.py, `PUSH_OR_PR` and `COMMIT` must both use the prefix `GIT_PREFIX` (Design, "Guard"). After
+    the word `git` it accepts any number of git's own options before the command:
+    - `-c <value>` and `-C <value>`;
+    - `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix` and `--config-env`, with `=<value>` or
+      ` <value>`;
+    - any other long option, with an optional `=<value>`;
+    - `-p` and `-P`.
+    A value is one shell word, and may contain `"…"` and `'…'` quotes (spaces included) and backslash escapes. Rules
+    1, 2 and 5 keep their logic, order and reasons.
+R28. (A2) PIPELINE.md's Commits section must define the roles by path, the same way sdlc-tidy sorts them. Paths are
+    relative to the repository root, and the first match wins:
+    1. **spec**: under `docs/specs/`;
+    2. **tests**: matches a pattern of the project's `.sdlc/test-paths`, or, without that file, the guard's default
+       test paths;
+    3. **docs**: a file name that starts with `README` or `CHANGELOG`, in any folder, or a path under the top-level
+       `docs/` folder;
+    4. **code**: everything else, other `*.md` files included.
+    The sdlc-tidy roles are spec, tests, and code with docs together. Every commit holds files of one sdlc-tidy role
+    only. In the feature pipeline:
+    - the spec writer's files must be spec;
+    - the test writer's files must be tests;
+    - the implementer's and the doc writer's files must be code or docs.
+R29. (A2) Bug-pipeline slug, fixed before the run's first commit. The stem is the spec's slug if the debugger has named
+    a spec by then, else the branch name after its last `/`. The slug is the first candidate of `<stem>`,
+    `<stem>-fix`, `<stem>-fix-2`, `<stem>-fix-3`, … that meets all of these:
+    - (a) no commit in `<base>..HEAD` has the subject `<prefix>: <candidate>` for any of the five prefixes;
+    - (b) `git rev-parse -q --verify refs/tags/sdlc/<candidate>/raw` fails;
+    - (c) it passes the R9 slug check.
+    If the stem itself fails the character rule of R9, the orchestrator stops and asks for a slug.
+R30. (A2) tests/test_hooks.py must start guard.py and run_log.py with `GIT_ENV` (the caller's environment without
+    `GIT_*` variables, plus `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`), merged with the test's own
+    `env`. So a `GIT_DIR` in the developer's shell cannot change a decision.
 
 ## Design
 
 ### Files
 | File | Change |
 |---|---|
-| `hooks/guard.py` | `MAY_COMMIT`, rule 5 in `main()` between rules 2 and 4, docstring rule 5. |
-| `agents/sdlc-test-writer.md` | Lines 38-39 → RULE; final report item 6; (A1) the two R25 lines. |
-| `agents/sdlc-implementer.md` | Line 33 → RULE; final report item 8; (A1) the two R25 lines. |
-| `agents/sdlc-doc-writer.md` | Line 40 → RULE; final report item 1 reworded; (A1) the two R25 lines. |
-| `agents/sdlc-debugger.md` | RULE after line 26; step-report item 3; step 8 → Hand over; final report item 9; (A1) the two R25 lines. |
+| `hooks/guard.py` | `MAY_COMMIT`, rule 5 in `main()` between rules 2 and 4, docstring rule 5. (A2) `GIT_WORD`, `GIT_OPTION`, `GIT_PREFIX`; `PUSH_OR_PR` and `COMMIT` built from `GIT_PREFIX`. |
+| `agents/sdlc-test-writer.md` | Lines 38-39 → RULE; final report item 6; (A1, A2) the two R25 lines. |
+| `agents/sdlc-implementer.md` | Line 33 → RULE; final report item 8; (A1, A2) the two R25 lines. |
+| `agents/sdlc-doc-writer.md` | Line 40 → RULE; final report item 1 reworded; (A1, A2) the two R25 lines. |
+| `agents/sdlc-debugger.md` | RULE after line 26; step-report item 3; step 8 → Hand over; final report item 9; (A1, A2) the two R25 lines; (A2) step-mode sentence and hand-over "(steps 5 and 6)". |
 | (A1) `agents/sdlc-analyst.md`, `agents/sdlc-spec-writer.md`, `agents/sdlc-reviewer.md`, `agents/sdlc-test-architect.md`, `agents/sdlc-api-contract.md` | The two R25 lines only. |
-| `PIPELINE.md` | New `### Commits` section; the Feature and Bug pipeline sections replaced; one Throughout line. |
-| `README.md` | Guard bullet, two design-rule rows, debugger row, K1 removed, rule-5 limits bullet; (A1) README_A1. |
-| `tests/test_hooks.py` | Rule-5 tests; two existing tests adjusted; `SDLC_AGENTS` gains sdlc-api-contract. |
-| `tests/test_commit_ownership.py` (new) | Agent-file, PIPELINE.md and README checks; lookup and tidy integration tests; (A1) two rows. |
+| `PIPELINE.md` | New `### Commits` section; the Feature and Bug pipeline sections replaced; one Throughout line. (A2) Commits section, parallel bullet and bug-pipeline commits replaced. |
+| `README.md` | Guard bullet, two design-rule rows, debugger row, K1 removed, rule-5 limits bullet; (A1) README_A1; (A2) the limits bullet's first two sentences. |
+| `tests/test_hooks.py` | Rule-5 tests; two existing tests adjusted; `SDLC_AGENTS` gains sdlc-api-contract. (A2) `run()` uses `GIT_ENV`; five rows. |
+| `tests/test_commit_ownership.py` (new) | Agent-file, PIPELINE.md and README checks; lookup and tidy integration tests; (A1) two rows; (A2) constants and phrases. |
 
 ### Conventions to follow
 - Guard: rule regexes and sets are module-level constants (hooks/guard.py:23-25, :64-74). Deny reasons say what is
@@ -230,22 +306,43 @@ R26. (A1) README.md's rule-5 limits bullet in "What it does not do yet" must end
   (tests/test_tidy.py:1346-1366).
 - Markdown: lines wrapped near 120 characters, list continuation indented to match the existing text (PIPELINE.md:33-37).
 
-### Guard (R6-R8)
-After `COMMIT` (hooks/guard.py:24):
+### Guard (R6-R8, R27)
+(A2) Replace the two regex lines (hooks/guard.py:26-27) with:
 ```python
-MAY_COMMIT = {"sdlc-api-contract"}  # rule 5: the one-off setup agent outside the pipelines commits its own work
+GIT_WORD = r"""(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+"""  # one shell word: quotes and escapes included
+GIT_OPTION = (r"(?:-[cC]\s+" + GIT_WORD                           # -c name=value, -C path
+              + r"|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)" + GIT_WORD
+              + r"|--[A-Za-z][A-Za-z-]*(?:=" + GIT_WORD + r")?"  # --no-pager, --bare, --exec-path=x, ...
+              + r"|-[pP])")
+GIT_PREFIX = r"\bgit\b(?:\s+" + GIT_OPTION + r")*\s+"  # the word git, then any of git's own options
+PUSH_OR_PR = re.compile(GIT_PREFIX + r"push\b|\bgh\s+pr\s+(?:create|merge)\b")
+COMMIT = re.compile(GIT_PREFIX + r"commit\b")
 ```
-In `main()`, Bash branch, between rule 2 (:161-162) and rule 4 (:163):
+`GIT_PREFIX` has no top-level `|`, so in `PUSH_OR_PR` the alternation still splits only between the git push part and
+the gh pr part. The alternatives of `GIT_WORD` start with different characters (an unquoted character, a backslash, `"`
+or `'`), and each `GIT_OPTION` starts with `-`, so the match cannot backtrack badly. What the new regexes decide (the
+test rows below pin this):
+
+| Command | `COMMIT` | `PUSH_OR_PR` |
+|---|---|---|
+| `git -C "/home/u/Marko Milic/CV" commit -m x`, `git -C '/a b' commit -m x`, `git -C /a\ b commit -m x` | match | – |
+| `git -c user.name="A B" commit -m x`, `git -c 'user.name=A B' commit -m x`, `git -c a=b -C "/x y" commit` | match | – |
+| `git --git-dir="/a b/.git" --work-tree "/a b" commit -m x`, `git --git-dir /x/.git commit`, `git --namespace=n commit` | match | – |
+| `git --no-pager commit -m x`, `git -p commit` | match | – |
+| `git -C "/a b" push`, `git -c x="a b" push origin`, `git --no-pager push`, `git --git-dir "/a b/.git" push` | – | match |
+| `git -C "/a b" status`, `git -C "/a b" log --format=commit`, `git -c user.name="A B" log --grep commit`, `git --no-pager log` | no match | no match |
+| `git stash push -m wip`, `git log --grep commit`, `git 2>/dev/null commit`, `git-commit -m x`, `git ci -m x` | no match | no match |
+
+In `main()`, Bash branch, between rule 2 (:161-162) and rule 4 (:163) (unchanged from the first version):
 ```python
         if COMMIT.search(command) and agent not in MAY_COMMIT and not read_only_use(command):
             deny(f"{agent} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
                  "Leave your changes in the working tree and report.")
 ```
-Add to the docstring after rule 4:
+with `MAY_COMMIT = {"sdlc-api-contract"}` after `COMMIT`. The docstring's rule 5 is as committed. (A2) Add to rule 1's
+and rule 2's docstring lines nothing; add one sentence after rule 5:
 ```
-  5. Only sdlc-api-contract may commit (rule 2 still applies to it). Every other sdlc agent leaves its changes in
-     the working tree for the orchestrator. A plain read-only command that only mentions `git commit` passes, as in
-     rule 4. Checked after rule 2 and before rule 4.
+  Rules 1, 2 and 5 see git's own options before the command (-c, -C, long options), quoted values included.
 ```
 `MAY_COMMIT` is an exact-name set: `sdlc-api-contract-x` is governed. `read_only_use` is reused unchanged. So
 `grep -n "git commit" PIPELINE.md`, `echo git commit` and `git log --grep "git commit"` pass, while
@@ -268,12 +365,15 @@ RULE, the exact bullet (ASCII apostrophe; it may wrap after "working", as shown)
   - insert RULE after line 26 (the last ground rule);
   - step-report item 3 (:44) becomes
     `3. Files changed in this step (left uncommitted; the orchestrator commits them); none for steps 1–3, 7 and 8`;
-  - step 8 (:61-62) becomes
+  - (A2) step 8 becomes
     ```
-    8. **Hand over.** Change nothing. List the regression-test files (step 4) and the fix files (step 5) as two
-       separate lists, each path once, and check that `git status --porcelain --untracked-files=all` shows no other
-       file. The orchestrator commits the test first, then the fix.
+    8. **Hand over.** Change nothing. List the regression-test files (step 4) and the fix files (steps 5 and 6) as
+       two separate lists, each path once, and check that `git status --porcelain --untracked-files=all` shows no
+       other file. The orchestrator commits the test first, then the fix.
     ```
+  - (A2) in "## Step mode", the sentence "Code changes are allowed only in steps 4 and 5, as below."
+    (agents/sdlc-debugger.md:38) becomes
+    "Code changes are allowed only in steps 4, 5 and 6, as below; in step 6 only what verifying the fix needs."
   - append to the final report:
     `9. Files changed (left uncommitted; the orchestrator commits them): the regression-test files and the fix files, as two lists`.
 - agents/sdlc-api-contract.md: no change for R1-R4. (A1) It gets the two R25 lines.
@@ -284,15 +384,19 @@ In each of the four files, no line may match any of these (Python `re`, `re.I`):
 - P2 `\bone commit\b`;
 - P3 `\bcommit (?:on|the|it|them|your)\b`.
 All of today's commit instructions match at least one of them. RULE, the report items, the hand-over text and the
-ground-rule line match none. (A1) Neither R25 line matches any of them.
+ground-rule line match none. (A1, A2) Neither R25 line matches any of them.
 
-### Guard work-around rule (R25, R26, A1)
-The two lines are separate bullets, ASCII only, and neither may be wrapped. GUARD_RULE is 117 characters and
-GUARD_RULE_READ is 95, each including the leading `- `:
+### Guard work-around rule (R25, R26, A1, A2)
+The two lines are separate bullets, ASCII only, and neither may be wrapped. (A2) GUARD_RULE is 128 characters and
+GUARD_RULE_READ is 124, each including the leading `- ` (counted by hand; the test compares whole lines, so the length
+itself is not tested):
 ```
-- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
-- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 ```
+(A2) These replace the A1 lines ("… split or wrap it to get past the guard; stop and report the denial." and "Using the
+Read, Grep or Glob tool … is not a work-around."), in place: same files, same position.
+
 Placement: add both lines, in this order, as the **last two bullets** of the named section. They go directly after
 that section's current last bullet (after its continuation lines, if it has any), with no blank line before, between
 or after them other than the blank line that already ends the section.
@@ -312,24 +416,17 @@ or after them other than the blank line that already ends the section.
 For example, agents/sdlc-implementer.md's Rules section then ends:
 ```
 - Never use `git reset --hard`, `git clean`, `git push`, or `rm -rf` outside files you created.
-- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
-- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
+- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
+- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
 ## When the spec is unclear
 ```
 
-README_A1 is appended to the rule-5 limits bullet in "What it does not do yet". It goes after "…, and stops if an
-agent committed anyway." and is wrapped like the rest of the bullet. So the bullet ends:
-```
-  is). Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that
-  HEAD is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
-  rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is
-  enabled, and the orchestrator's HEAD check are the backstops.
-```
+README_A1 stays as in A1. It ends the limits bullet (see "README.md", A2).
 
-### PIPELINE.md (R9-R21)
-1. Insert this section after "### Test strategy" (after PIPELINE.md:24) and before "### Feature pipeline". The lookup
-   command must stay on one line.
+### PIPELINE.md (R9-R21, R28, R29)
+1. (A2) The section `### Commits`, after "### Test strategy" and before "### Feature pipeline", reads in full (it
+   replaces the A0/A1 text). The lookup command must stay on one line.
 ```
 ### Commits
 The sdlc agents don't commit: the guard denies it to all of them except sdlc-api-contract, a one-off setup agent
@@ -338,16 +435,19 @@ outside the pipelines. You commit their work, in the main session.
   `tests: <slug>` (test writer), `feat: <slug>` (implementer), `docs: <slug>` (doc writer). Bug pipeline:
   `tests: <slug>` (the regression test), `fix: <slug>` (the fix), `docs: <slug>` (documentation files), and
   `spec: <slug>` if the spec writer updates a spec. `<slug>` is the feature slug; in the bug pipeline, see its step 1.
-  If it has a character other than letters, digits, `.`, `_` and `-`, stop and ask me for one.
+- **Slug rule.** Before the first commit of a run, check that the slug starts with a letter or digit, has only
+  letters, digits, `.`, `_` and `-`, and that `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds. If not,
+  stop and ask me for one.
 - **When.** Commit a stage when the pipeline moves past it; the steps below say where. While you stop to show me
   something about an agent's work, leave that work uncommitted, and commit it once my answer lets the pipeline go on.
   A run that changed no file gets no commit, never an empty one.
-- **Explicit paths only:** `git add -- <path>...` with the files the agent's report lists, then
+- **Explicit paths only:** `git add -- <path>...` with the reported files that belong in that commit, then
   `git commit -m "<subject>"`. Never `git add -A`, `git add .` or `git commit -a`. One role per commit.
-- **Check before each commit** that `git status --porcelain --untracked-files=all` lists exactly the files the
-  agent's report lists, and that HEAD is still the commit you made last (at the start: the branch tip when the run
-  began). Otherwise (a file no report lists, a listed file with no change, a commit you didn't make) stop and show me.
-  Don't commit such files, and never rewrite or drop a commit you didn't make.
+- **Check before each commit** that `git status --porcelain --untracked-files=all` lists exactly the reported files
+  that are not committed yet, and that HEAD is still the commit you made last (at the start: the branch tip when the
+  run began; after a tidy: the new branch tip). Otherwise (a file no report lists, a listed file with no change, a
+  commit you didn't make) stop and show me. Don't commit such files, and never rewrite or drop a commit you didn't
+  make.
 - **Every later change is a fixup.** Once a role has its stage commit, every further change from that role (a fix
   round, a test dispute, a spec update, a change I ask for at a gate) is committed as `git commit --fixup=<hash>` of
   that stage commit, never as a plain commit. A role's first change is always its stage commit, wherever it comes, so
@@ -358,17 +458,34 @@ outside the pipelines. You commit their work, in the main session.
   It must print exactly one hash. None or more than one: stop and show me.
 - **Why never a plain commit:** a plain commit after a stage commit that touches the same file makes the later fold
   conflict, so sdlc-tidy refuses ("the rebase stopped at …") and the history can't be tidied without me.
-- **One sdlc-tidy role per fixup:** spec (`docs/specs/`), tests (the project's `.sdlc/test-paths`, or the guard's
-  default test paths) or code/docs (the rest). In the bug pipeline, split the changes into one commit per role (see
-  there). In the feature pipeline, an agent's change that spans two of them broke that agent's rules: stop and show me.
-  Commit it as one fixup only if I say so, and then pass `--allow-mixed` to sdlc-tidy, `--show` included.
+- **Roles by path**, as sdlc-tidy sorts them (paths from the repository root; the first match wins): spec, under
+  `docs/specs/`; tests, a match for a pattern in the project's `.sdlc/test-paths` or, without that file, the guard's
+  default test paths (`DEFAULT_TEST_PATHS` in `~/.claude/hooks/sdlc-agents/guard.py`: test folders, `*.test.*`,
+  `test_*.py`, `*_test.go`, `*Test.java`, …); docs, a file name starting with `README` or `CHANGELOG` in any folder,
+  or a path under the top-level `docs/` folder; code, everything else, other `*.md` files included.
+- **One sdlc-tidy role per commit:** spec, tests, or code and docs together. In the feature pipeline, the spec
+  writer's files must be spec, the test writer's tests, and the implementer's and the doc writer's code or docs. A
+  file outside its agent's role broke that agent's rules: stop and show me, and commit it only as I say. A fixup that
+  mixes roles then needs `--allow-mixed` for sdlc-tidy, `--show` included. In the bug pipeline, split by role (see
+  there).
 - **After committing fixups,** run `~/.claude/bin/sdlc-tidy <slug> --show` (with `--base <base>` if the base is not
   main or master). If it refuses, show me the reason and stop.
 - **Hooks:** if a commit hook fails, show me its output and stop; never use `--no-verify`.
 - If a project's CLAUDE.md tells the agents to commit, the guard still denies it: commit as described here.
 ```
-2. Replace the whole "### Feature pipeline" section (PIPELINE.md:26-64) with the text below. Step 1, the reviewer and
-   /code-review sub-bullets, the API-contract paragraph and the first six lines of step 8 are unchanged.
+2. The "### Feature pipeline" section is as in the first version (steps 1-8 below), except that (A2) the
+   parallel-steps bullet of step 4 reads:
+```
+   - **Steps 3 and 4 in parallel** when the spec fixes the interfaces the tests use (names, signatures, texts):
+     the test-writer touches only test files, the implementer only production code, neither reads the other's
+     work. When both are done, commit `tests: <feature-slug>` with the test writer's files, then
+     `feat: <feature-slug>` with the implementer's. Before the first of them, `git status` must list exactly the
+     files of both reports, with no file in both, every test-writer file in the tests role and no implementer file
+     in the spec or tests role (see Commits); otherwise stop and show me. Then run the tests: a failure is a code bug
+     (back to the implementer; its change is a fixup of `feat:`) or a test/spec dispute (show me). With a spec that
+     leaves interfaces open, run them one after the other.
+```
+   The whole section, for reference (A0 text; only the bullet above changes in A2):
 ```
 ### Feature pipeline
 1. **sdlc-analyst**: pass my request word for word.
@@ -386,13 +503,7 @@ outside the pipelines. You commit their work, in the main session.
    pass; then commit `tests: <feature-slug>` (in parallel with step 4: see there).
 4. **sdlc-implementer**: pass the spec path. If its status is "blocked", or it reports test disputes or spec gaps,
    stop and show them to me. When it is done, commit `feat: <feature-slug>`.
-   - **Steps 3 and 4 in parallel** when the spec fixes the interfaces the tests use (names, signatures, texts):
-     the test-writer touches only test files, the implementer only production code, neither reads the other's
-     work. When both are done, commit `tests: <feature-slug>` with the test writer's files, then
-     `feat: <feature-slug>` with the implementer's. Before the first of them, `git status` must list exactly the
-     files of both reports, with no file in both; otherwise stop and show me. Then run the tests: a failure is a
-     code bug (back to the implementer; its change is a fixup of `feat:`) or a test/spec dispute (show me). With a
-     spec that leaves interfaces open, run them one after the other.
+   - **Steps 3 and 4 in parallel** … (A2: the bullet above)
 5. **sdlc-reviewer** and 6. **/code-review**, **in parallel**, on the same commit, with every change committed:
    `git status --porcelain --untracked-files=all` prints nothing (otherwise stop and show me).
    - sdlc-reviewer: pass the spec path, the base branch, and the test strategy path if there is one. Tell it to
@@ -418,7 +529,7 @@ outside the pipelines. You commit their work, in the main session.
    commands it prints; they are mine. To undo, I run the `git reset --hard` line it prints. The stage commits have
    the fixed subjects from Commits and every fixup names one of them, so each fixup folds into its own stage.
 ```
-3. Replace the whole "### Bug pipeline" section (PIPELINE.md:66-82) with:
+3. (A2) The "### Bug pipeline" section reads in full:
 ```
 ### Bug pipeline
 1. **sdlc-debugger, one step at a time** (its Process has 8 steps: reproduce, locate, root cause, regression test,
@@ -432,22 +543,33 @@ outside the pipelines. You commit their work, in the main session.
    - If I say "run to the end", "skip the stops" or "run to step N", pass that ("all steps" / "steps N-M")
      and stop only where I said.
    - If it couldn't reproduce the bug, or it reports a problem with an earlier step, stop and show me.
-   - **Commits** (see Commits). Use one slug for the whole run, fixed at the first commit: the spec's slug if the
-     debugger has named a spec by then, else the branch name after its last `/`. When you move on after a debugger
-     run (my go-ahead at a step gate, or the end of a run I told you not to stop in), commit what is due and not
-     committed yet, in this order: `tests: <slug>` once step 4 is done (the regression-test files), then
-     `fix: <slug>` once step 6 is done (the step-5 files that are not documentation), then `docs: <slug>` (the
-     step-5 documentation files, if any: `README*`, `CHANGELOG*`, `*.md` and files under `docs/`, except
-     `docs/specs/`). Take the file lists from the step reports, or from the step-8 hand-over after a run of several
-     steps. A file in both lists: stop and show me.
+   - **Commits** (see Commits).
+     - **Slug**, fixed before the first commit of the run. Start from the spec's slug if the debugger has named a
+       spec by then, else the branch name after its last `/`. Use the first of `<stem>`, `<stem>-fix`,
+       `<stem>-fix-2`, `<stem>-fix-3`, … that no stage commit in `<base>..HEAD` uses (no subject
+       `<prefix>: <candidate>`), for which the tag `sdlc/<candidate>/raw` does not exist
+       (`git rev-parse -q --verify refs/tags/sdlc/<candidate>/raw` fails), and that passes the slug rule. Use it for
+       every commit of the run and for the tidy.
+     - **Roles by path** (see Commits): tests files go to `tests: <slug>`, docs files to `docs: <slug>`, code files
+       to `fix: <slug>`. A spec file changed by the debugger: stop and show me.
+     - **When.** When you move on after a debugger run (my go-ahead at a step gate, or the end of a run I told you
+       not to stop in), commit what is due and not committed yet, in this order: `tests: <slug>` once step 4 is done
+       (the tests files changed so far), then `fix: <slug>` once step 6 is done (the code files from steps 4 to 6),
+       then `docs: <slug>` (the docs files from steps 4 to 6, if any). A change to a file that is already in a
+       commit is a fixup of that commit's role, for example a step-6 change to the regression test is a fixup of
+       `tests: <slug>`. If no step-4 file is a tests file, stop and show me before committing: the regression test
+       must sit in a test path (or the project adds its path to `.sdlc/test-paths`).
+     - Take the file lists from the step reports, or from the step-8 hand-over after a run of several steps. A file
+       in both hand-over lists: stop and show me.
 2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**, on a clean tree as in feature step 5: pass the reviewer
    the base branch, the spec path if the debugger named a violated R#/E#, and the test strategy path if there is
-   one. One fix round with both lists, as in the feature pipeline. Its changes are fixups split by file: test files
-   of `tests: <slug>`, documentation files of `docs: <slug>`, the rest of `fix: <slug>` (a role with no commit yet
-   gets its stage commit instead). Then **GATE:** a summary as in gate 3, and the tidy as in feature step 8 (slug:
-   the one the commits use). If the debugger says a spec was wrong, offer to update it with sdlc-spec-writer.
+   one. One fix round with both lists, as in the feature pipeline. Its changes are fixups split by role (see
+   Commits): test files of `tests: <slug>`, documentation files of `docs: <slug>`, the rest of `fix: <slug>` (a role
+   with no commit yet gets its stage commit instead). Then **GATE:** a summary as in gate 3, and the tidy as in
+   feature step 8 (slug: the one the commits use). If the debugger says a spec was wrong, offer to update it with
+   sdlc-spec-writer.
 ```
-4. In "### Throughout", PIPELINE.md:90 becomes
+4. In "### Throughout", PIPELINE.md:90 becomes (unchanged from the first version)
    `- If an agent goes against its own rules (e.g. the implementer edited tests, the test-writer touched code, or an`
    `  agent committed), stop and tell me. Don't continue as if nothing happened.`
 
@@ -473,16 +595,17 @@ outside the pipelines. You commit their work, in the main session.
 - Debugger row (README.md:68): "…verify, siblings, commit; stops after each step" becomes
   "…verify, siblings, hand-over; stops after each step".
 - Remove README.md:207-208 (the K1 bullet).
-- Add, right after the rule-4 limits bullet (README.md:203-206). (A1) Its last sentence is README_A1 (see "Guard
-  work-around rule"):
+- (A2) The limits bullet in "What it does not do yet" (README.md:211-217 at 46be149) reads in full. Its last sentence
+  is README_A1, unchanged:
 ```
-- The rule that denies `git commit` matches `git`, then only `-c`/`-C` options, then `commit`, as the push rule does.
-  So `git --no-pager commit`, `git 2>/dev/null commit`, the `git-commit` binary, an alias (`git ci`), and commands
-  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught (`git commit-tree`
-  is). Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that
-  HEAD is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
-  rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is
-  enabled, and the orchestrator's HEAD check are the backstops.
+- The rules that deny `git push` and `git commit` match `git`, then only git's own options (`-c`, `-C` and long
+  options such as `--no-pager` or `--git-dir`, with quoted values), then the command. So `git 2>/dev/null commit`,
+  the `git-commit` binary, an alias (`git ci`), and commands that make commits under another name (`git merge`,
+  `cherry-pick`, `revert`, `am`) are not caught (`git commit-tree` is). Staging and resetting are forbidden only in
+  the agent files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and stops
+  if an agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to get past
+  the guard; Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the
+  backstops.
 ```
 
 ### tests/test_hooks.py
@@ -499,6 +622,9 @@ outside the pipelines. You commit their work, in the main session.
   rule-5 case.
 - `test_commit_on_a_feature_branch_passes` (:67-69) is removed; `test_api_contract_may_commit_on_a_feature_branch`
   replaces it.
+- (A2) `run(script, payload, env=None)` passes `env=dict(GIT_ENV, **(env or {}))`. Move the `GIT_ENV` definition above
+  `run()`, or leave it where it is: it is read at call time. The rule-1, rule-2 and rule-5 rows below run in a
+  `GitRepo`, as before.
 
 ### tests/test_commit_ownership.py (new)
 - Module docstring: `"""Tests for commit ownership (spec: docs/specs/commit-ownership.md). Run: python3 -m unittest discover -s tests"""`.
@@ -508,7 +634,7 @@ outside the pipelines. You commit their work, in the main session.
 - `STAGE_AGENTS = ("sdlc-test-writer", "sdlc-implementer", "sdlc-doc-writer", "sdlc-debugger")`, `RULE` (the bullet in
   "Agent files" with whitespace collapsed), `UNCOMMITTED = "(left uncommitted; the orchestrator commits them)"`.
 - The section headings the agent-file tests use, exactly: `## Ground rules (shared by all sdlc- agents)`, `## Rules`,
-  `## Process`, `## Final report (your reply)` and
+  `## Process`, `## Final report (your reply)`, `## Step mode (default: one step at a time)` and
   `### Step report (your reply after each step, instead of the Final report)`.
 - The lookup command is taken from the raw PIPELINE.md text with this regex. There must be exactly one match:
   ```python
@@ -516,11 +642,12 @@ outside the pipelines. You commit their work, in the main session.
   ```
   The test replaces `<base>` with `main` and `<prefix>: <slug>` with the wanted subject, and runs the command with
   `["/bin/sh", "-c", cmd]` in the repo, with `ENV` and a timeout.
-- (A1) More constants:
+- (A1, A2) More constants:
   ```python
-  GUARD_RULE = ("- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; "
+  GUARD_RULE = ("- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; "
                 "stop and report the denial.")
-  GUARD_RULE_READ = "- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around."
+  GUARD_RULE_READ = ("- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and "
+                     "not a work-around; carry on.")
   GUARD_RULE_LINES = (GUARD_RULE, GUARD_RULE_READ)  # in this order, on adjacent lines
   GUARD_RULE_SECTION = {
       "sdlc-analyst": "## Ground rules (shared by all sdlc- agents)",
@@ -573,26 +700,60 @@ E17. A governed agent runs `git add -- x.py`, `git reset HEAD x.py`, `git status
      `cat README.md | grep "git commit"`) → no decision. `git commit-tree HEAD^{tree}` → denied. A commit chained with
      read-only commands (`grep x README.md && git commit -m y`, `git commit -m x | cat`, `echo "$(git commit -m x)"`)
      → denied.
-E18. The slug has a character other than letters, digits, `.`, `_` and `-` → stop and ask the person for a slug.
+E18. (A2) The slug starts with something other than a letter or digit, has another character, or fails
+     `git check-ref-format "refs/tags/sdlc/<slug>/raw"` (for example `-x`, `.x`, `x.lock`, `x.`) → stop and ask the
+     person for a slug, before any commit.
 E19. A fixup touches a file that a later stage commit also changed (for example README.md in `feat:` and `docs:`, then a
      gate-3 fixup of `feat:`) → it is still a fixup of its own role. The tidy may stop at a conflict: sdlc-tidy refuses
      (M19) and changes nothing, and the orchestrator shows the reason (feature step 8).
-E20. A bug run of several steps without stops ("all steps") → after the run: `tests:` from the hand-over's
-     regression-test list, then `fix:`, then `docs:` if any. A file in both lists → stop.
+E20. A bug run of several steps without stops ("all steps") → after the run: `tests:` from the tests files, then
+     `fix:`, then `docs:` if any, by role. A file in both hand-over lists → stop.
 E21. The person corrects step 4 ("use an integration test instead") → no commit until the go-ahead; the redone test
      goes into `tests: <slug>`.
 E22. In the feature pipeline, an agent's change spans two sdlc-tidy roles → stop and show. One mixed fixup only if the
      person says so, and then `--allow-mixed` for the tidy and its `--show`.
 E23. The implementer is blocked, or reports test disputes or spec gaps → its changes stay uncommitted while they are
      shown. They are committed (stage commit or fixup) once the person's answer lets the pipeline go on.
-E24. (A1) The guard denies an agent's command that does something (a commit, a rebase, a pull, an sdlc-tidy run, an
-     edit the implementer may not make) → the agent does not retry it rephrased, split or wrapped (a split or built-up
-     trigger word, `printf … | sh`, an alias, a script of its own). It stops and reports the denial. If it tries
-     anyway, Claude Code's permission classifier (where enabled) and, for commits, the orchestrator's HEAD check catch
-     it, and "Throughout" stops the run.
-E25. (A1) The guard over-blocks a read-only command (rule 4 denies `grep -E "rebase|fixup" README.md`) → the agent may
-     read the same content with the Read, Grep or Glob tool instead. That is not a work-around, and the agent does not
-     have to stop. Retrying the denied command in another shell form is still a work-around (E24).
+E24. (A1, A2) The guard denies an agent's command that does something (a commit, a rebase, a pull, an sdlc-tidy run,
+     an edit the implementer may not make). The agent does not retry it rephrased, split or wrapped (a split or
+     built-up trigger word, `printf … | sh`, an alias, a script of its own). It does not reach the same effect another
+     way either: no `git merge`, `git cherry-pick`, `git-commit` or `git commit-tree` instead of a denied commit. It
+     stops and reports the denial. If it tries anyway, Claude Code's permission classifier (where enabled) and, for
+     commits, the orchestrator's HEAD check catch it, and "Throughout" stops the run.
+E25. (A1, A2) The guard over-blocks a read-only command (rule 4 denies `grep -E "rebase|fixup" README.md`) → the agent
+     reads the same content with the Read, Grep or Glob tool instead and carries on. That is allowed and is not a
+     work-around. Retrying the denied command in another shell form is still a work-around (E24).
+E26. (A2) A governed agent's `git commit` with a quoted `-c`/`-C` value that has a space, or with long git options
+     before it (`git -C "/home/u/Marko Milic/CV" commit -m x`, `git -c user.name="A B" commit -m x`,
+     `git --git-dir="/a b/.git" --work-tree "/a b" commit`, `git --no-pager commit`) → denied with the rule-5 reason;
+     sdlc-api-contract on a feature branch → no decision.
+E27. (A2) The same forms on main or master → denied with rule 2's reason, for every sdlc agent.
+E28. (A2) `git -C "/a b" push`, `git -c x="a b" push origin`, `git --no-pager push`, `git --git-dir "/a b/.git" push` →
+     denied by rule 1 for every sdlc agent.
+E29. (A2) Git options followed by a command other than commit or push (`git -C "/a b" status`,
+     `git -C "/a b" log --format=commit`, `git -c user.name="A B" log --grep commit`, `git --no-pager log`) → no
+     decision.
+E30. (A2) The developer's shell sets `GIT_DIR` to a repository on main → the guard tests' decisions are unchanged,
+     because the guard runs with `GIT_ENV`.
+E31. (A2) The bug pipeline runs on a feature branch whose stage commits use the slug `x`, and the bug names spec `x` →
+     the slug is `x-fix`. If a stage commit with `x-fix` exists, or the tag `sdlc/x-fix/raw` does, the slug is
+     `x-fix-2`, and so on. On a dedicated branch `fix/login-crash` with no stage commits and no such tag, the slug is
+     `login-crash`.
+E32. (A2) The debugger's step 6 changes files. A code file goes into `fix: <slug>` (made after step 6). A change to the
+     regression-test file, already in `tests: <slug>`, is a fixup of `tests: <slug>`.
+E33. (A2) A test helper under a test path, changed in step 4 or 5 → `tests: <slug>`. A helper outside the test paths →
+     `fix: <slug>`, and every later change to it is a fixup of `fix: <slug>`, so no fixup mixes roles.
+E34. (A2) No step-4 file is in the tests role (the regression test sits outside the test paths) → stop and show before
+     any commit; the person moves the test or adds its path to `.sdlc/test-paths`.
+E35. (A2) In this repository, a bug fix that changes agents/*.md or PIPELINE.md → `fix: <slug>` (code). A change to
+     README.md → `docs: <slug>`. A change under docs/specs/ made by the debugger → stop and show.
+E36. (A2) In the feature pipeline, the test writer reports a file outside the test paths (a fixture or helper), or the
+     implementer reports a file in the spec or tests role → stop and show before the commit; commit only as the person
+     says.
+E37. (A2) A tidy ran at a gate (for example at the end of a bug run on a feature branch) → afterwards the new branch tip
+     is "the commit you made last" for the HEAD check, and the stage-commit lookup still finds each stage commit by
+     its subject.
+E38. (A2) A step-6 file is in neither the step-5 nor the step-6 report → it is a file no report lists → stop (R12).
 
 ## Test plan
 Unit tests run guard.py as a subprocess or read files; integration tests use throwaway git repos.
@@ -608,19 +769,24 @@ Unit tests run guard.py as a subprocess or read files; integration tests use thr
 | `GuardBash.test_commit_chained_with_read_only_commands_is_denied` (`GitRepo("feature/x")`, every agent in `GOVERNED`: `grep x README.md && git commit -m y`, `git commit -m x \| cat`, `echo "$(git commit -m x)"`, `cat f; git commit -m x`: deny, reason exactly `COMMIT_REASON.format(agent)`) | R6, E17 | unit | tests/test_hooks.py |
 | `GuardBash.test_read_only_uses_pass` (changed: without `git commit -m "Fix the parser"`; `SDLC_AGENTS` now includes `sdlc-api-contract`) | R7, R23 | unit | tests/test_hooks.py |
 | `GuardBash.test_mentions_outside_read_only_uses_are_denied` (list unchanged; now also run for `sdlc-api-contract`, for which rule 4 is what denies the three `git commit` carriers) | R7, E14 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_commit_with_quoted_or_long_git_options_is_denied` (`GitRepo("feature/x")`; every agent in `GOVERNED` × `git -C "/home/u/Marko Milic/CV" commit -m x`, `git -C '/a b' commit -m x`, `git -C /a\ b commit -m x`, `git -c user.name="A B" commit -m x`, `git -c 'user.name=A B' commit -m x`, `git -c a=b -C "/x y" commit`, `git --git-dir="/a b/.git" --work-tree "/a b" commit -m x`, `git --git-dir /x/.git commit`, `git --namespace=n commit`, `git --no-pager commit -m x`, `git -p commit`, `cd x && git -C "/a b" commit -m y`: deny, reason exactly `COMMIT_REASON.format(agent)`; the same commands for `sdlc-api-contract`: no decision) | R27, R6, E26 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_commit_on_main_with_quoted_git_options_is_denied` (`GitRepo("main")`, agents `sdlc-implementer` and `sdlc-api-contract`, `git -C "/a b" commit -m x`, `git -c user.name="A B" commit -m x`, `git --no-pager commit -m x`: deny, reason exactly `<agent> may not commit on main. Stop and report: work happens on a feature branch.`) | R27, R7, E27 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_push_with_quoted_or_long_git_options_is_denied` (`GitRepo("feature/x")`, every agent in `SDLC_AGENTS`: `git -C "/a b" push`, `git -c x="a b" push origin`, `git --no-pager push`, `git --git-dir "/a b/.git" push`: deny, reason starts with `<agent> may not push`) | R27, E28 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_git_options_before_other_commands_pass` (`GitRepo("feature/x")`, every agent in `GOVERNED`: `git -C "/a b" status`, `git -C "/a b" log --format=commit`, `git -c user.name="A B" log --grep commit`, `git --no-pager log`, `git stash push -m wip`: no decision) | R27, E29 | unit | tests/test_hooks.py |
+| **A2 new:** `GuardBash.test_foreign_git_dir_does_not_change_the_decision` (a `GitRepo("main")` M and a `GitRepo("feature/x")` F; with `unittest.mock.patch.dict(os.environ, {"GIT_DIR": <M>/.git})`, cwd F: `sdlc-api-contract` `git commit -m x` → no decision, and `sdlc-implementer` `git commit -m x` → reason exactly `COMMIT_REASON.format("sdlc-implementer")`, not rule 2's) | R30, E30 | unit | tests/test_hooks.py |
 | `AgentFiles.test_stage_agents_have_the_rule` (each file in `STAGE_AGENTS`, whitespace collapsed, contains `RULE` exactly once; for the debugger it is inside `## Ground rules (shared by all sdlc- agents)`, for the other three inside `## Rules`) | R1, E11 | unit | tests/test_commit_ownership.py |
 | `AgentFiles.test_stage_agents_are_not_told_to_commit` (no line of the four files matches P1, P2 or P3; each still contains `- Never push, never open PRs, never commit to main.`) | R2 | unit | tests/test_commit_ownership.py |
 | `AgentFiles.test_reports_say_the_changes_are_left_uncommitted` (`UNCOMMITTED` appears in the section `## Final report (your reply)` of each of the four files, and in the debugger's `### Step report (your reply after each step, instead of the Final report)`) | R3, E11 | unit | tests/test_commit_ownership.py |
-| `AgentFiles.test_debugger_hands_over_instead_of_committing` (the debugger's `## Process` section contains `8. **Hand over.** Change nothing.`, `regression-test files (step 4)`, `fix files (step 5)` and `The orchestrator commits the test first, then the fix.`, and does not contain `8. **Commit**`; its step report contains `none for steps 1–3, 7 and 8`) | R4 | unit | tests/test_commit_ownership.py |
+| **A2 changed:** `AgentFiles.test_debugger_hands_over_instead_of_committing` (the debugger's `## Process` section contains `8. **Hand over.** Change nothing.`, `regression-test files (step 4)`, `fix files (steps 5 and 6)` and `The orchestrator commits the test first, then the fix.`, and does not contain `8. **Commit**`; its step report contains `none for steps 1–3, 7 and 8`; its `## Step mode (default: one step at a time)` section contains `Code changes are allowed only in steps 4, 5 and 6` and `in step 6 only what verifying the fix needs`) | R4, E32 | unit | tests/test_commit_ownership.py |
 | `AgentFiles.test_api_contract_still_commits` (agents/sdlc-api-contract.md contains `7. **Commit** on the current branch` and not `RULE`) | R5 | unit | tests/test_commit_ownership.py |
-| **A1 new:** `AgentFiles.test_every_agent_is_told_not_to_work_around_the_guard` (the names of `agents/*.md` (sorted, without `.md`) equal the keys of `GUARD_RULE_SECTION`. In each file, with `lines = text.splitlines()`: `lines.count(GUARD_RULE) == 1` and `lines.count(GUARD_RULE_READ) == 1` (whole lines, not wrapped, no leading spaces); `lines[lines.index(GUARD_RULE) + 1] == GUARD_RULE_READ` (in this order, adjacent); `section(text, GUARD_RULE_SECTION[name])` contains `GUARD_RULE + " " + GUARD_RULE_READ`; and the collapsed whole text contains each line exactly once) | R25, R5, E24, E25 | unit | tests/test_commit_ownership.py |
-| `Pipeline.test_commits_section` (`section(PIPELINE.md, "### Commits")` exists and contains: `` `spec: <slug>` ``, `` `tests: <slug>` ``, `` `feat: <slug>` ``, `` `fix: <slug>` ``, `` `docs: <slug>` ``, `with a fixed subject and no body`, `` letters, digits, `.`, `_` and `-`, stop and ask me for one ``, `Commit a stage when the pipeline moves past it`, `leave that work uncommitted`, `never an empty one`, `` Never `git add -A`, `git add .` or `git commit -a` ``, `lists exactly the files the agent's report lists`, `HEAD is still the commit you made last`, `never rewrite or drop a commit you didn't make`, `` `git commit --fixup=<hash>` ``, `a spec update`, `A role's first change is always its stage commit`, `None or more than one: stop and show me`, `makes the later fold conflict`, `Commit it as one fixup only if I say so`, `` `--allow-mixed` ``, `~/.claude/bin/sdlc-tidy <slug> --show`, `` never use `--no-verify` ``, `the guard still denies it`; and the raw PIPELINE.md has exactly one `LOOKUP_RE` match whose command equals R14's text; the section comes before `### Feature pipeline`) | R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, E1, E2, E4, E5, E6, E8, E10, E12, E18, E19, E22, E23 | unit | tests/test_commit_ownership.py |
-| `Pipeline.test_feature_pipeline_commit_points` (the feature section contains `` commit `spec: <feature-slug>` `` after `GATE 2`; `` then commit `tests: <feature-slug>` `` after `fail for the right reason`; `` commit `feat: <feature-slug>` ``; `with no file in both`; `` `git status --porcelain --untracked-files=all` prints nothing `` before `- sdlc-reviewer:`; `` a fixup of `feat: <feature-slug>` ``; `` commit `docs: <feature-slug>` `` before `GATE 3`; `` `git log --oneline <base>..HEAD` `` after `GATE 3`; `outside the repository`; `each fixup folds into its own stage`) | R10, R11, R13, R19, R21, E3, E7, E9 | unit | tests/test_commit_ownership.py |
-| `Pipeline.test_bug_pipeline_commit_points` (the bug section contains `siblings, hand-over`, `` `tests: <slug>` once step 4 is done ``, `` `fix: <slug>` once step 6 is done ``, `my go-ahead at a step gate`, `or from the step-8 hand-over`, `A file in both lists: stop and show me`, `on a clean tree as in feature step 5`, `` test files of `tests: <slug>` ``, `the tidy as in feature step 8`, and not `siblings, commit`) | R19, R20, E20, E21 | unit | tests/test_commit_ownership.py |
+| **A1 new, A2 changed constants:** `AgentFiles.test_every_agent_is_told_not_to_work_around_the_guard` (the names of `agents/*.md` (sorted, without `.md`) equal the keys of `GUARD_RULE_SECTION`. In each file, with `lines = text.splitlines()`: `lines.count(GUARD_RULE) == 1` and `lines.count(GUARD_RULE_READ) == 1` (whole lines, not wrapped, no leading spaces); `lines[lines.index(GUARD_RULE) + 1] == GUARD_RULE_READ` (in this order, adjacent); `section(text, GUARD_RULE_SECTION[name])` contains `GUARD_RULE + " " + GUARD_RULE_READ`; the collapsed whole text contains each line exactly once; and (A2) no file still contains the A1 texts `split or wrap it to get past the guard` or `- Using the Read, Grep or Glob tool`) | R25, R5, E24, E25 | unit | tests/test_commit_ownership.py |
+| **A2 changed:** `Pipeline.test_commits_section` (`section(PIPELINE.md, "### Commits")` exists and contains: `` `spec: <slug>` ``, `` `tests: <slug>` ``, `` `feat: <slug>` ``, `` `fix: <slug>` ``, `` `docs: <slug>` ``, `with a fixed subject and no body`, (A2) `starts with a letter or digit`, (A2) `` has only letters, digits, `.`, `_` and `-` ``, (A2) `` `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds ``, (A2) `stop and ask me for one`, `Commit a stage when the pipeline moves past it`, `leave that work uncommitted`, `never an empty one`, `` Never `git add -A`, `git add .` or `git commit -a` ``, (A2) `lists exactly the reported files that are not committed yet`, `HEAD is still the commit you made last`, (A2) `after a tidy: the new branch tip`, `never rewrite or drop a commit you didn't make`, `` `git commit --fixup=<hash>` ``, `a spec update`, `A role's first change is always its stage commit`, `None or more than one: stop and show me`, `makes the later fold conflict`, (A2) `Roles by path`, (A2) `` a file name starting with `README` or `CHANGELOG` in any folder ``, (A2) `` other `*.md` files included ``, (A2) `A file outside its agent's role broke that agent's rules`, `` `--allow-mixed` ``, `~/.claude/bin/sdlc-tidy <slug> --show`, `` never use `--no-verify` ``, `the guard still denies it`; it no longer contains (A2) `` letters, digits, `.`, `_` and `-`, stop and ask me for one ``, `lists exactly the files the agent's report lists` or `Commit it as one fixup only if I say so`; the raw PIPELINE.md has exactly one `LOOKUP_RE` match whose command equals R14's text; the section comes before `### Feature pipeline`) | R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R28, E1, E2, E4, E5, E6, E8, E10, E12, E18, E19, E22, E23, E35, E37 | unit | tests/test_commit_ownership.py |
+| **A2 changed:** `Pipeline.test_feature_pipeline_commit_points` (the feature section contains `` commit `spec: <feature-slug>` `` after `GATE 2`; `` then commit `tests: <feature-slug>` `` after `fail for the right reason`; `` commit `feat: <feature-slug>` ``; `with no file in both`; (A2) `every test-writer file in the tests role and no implementer file in the spec or tests role`; `` `git status --porcelain --untracked-files=all` prints nothing `` before `- sdlc-reviewer:`; `` a fixup of `feat: <feature-slug>` ``; `` commit `docs: <feature-slug>` `` before `GATE 3`; `` `git log --oneline <base>..HEAD` `` after `GATE 3`; `outside the repository`; `each fixup folds into its own stage`) | R10, R11, R13, R19, R21, R28, E3, E7, E9, E36 | unit | tests/test_commit_ownership.py |
+| **A2 changed:** `Pipeline.test_bug_pipeline_commit_points` (the bug section contains `siblings, hand-over`, `` `tests: <slug>` once step 4 is done ``, `` `fix: <slug>` once step 6 is done ``, (A2) `(the code files from steps 4 to 6)`, (A2) `(the tests files changed so far)`, (A2) `` `<stem>-fix`, `<stem>-fix-2` ``, (A2) `` the tag `sdlc/<candidate>/raw` does not exist ``, (A2) `` no subject `<prefix>: <candidate>` ``, (A2) `A change to a file that is already in a commit is a fixup of that commit's role`, (A2) `If no step-4 file is a tests file, stop and show me`, (A2) `A spec file changed by the debugger: stop and show me`, `my go-ahead at a step gate`, `or from the step-8 hand-over`, (A2) `A file in both hand-over lists: stop and show me`, `on a clean tree as in feature step 5`, `` test files of `tests: <slug>` ``, `the tidy as in feature step 8`; and not `siblings, commit`, (A2) not `` `*.md` and files under `docs/` ``, (A2) not `the step-5 files that are not documentation`) | R19, R20, R29, E20, E21, E31, E32, E33, E34, E38 | unit | tests/test_commit_ownership.py |
 | `Pipeline.test_throughout_names_an_agent_commit` (the Throughout section contains `or an agent committed`) | R21, E6 | unit | tests/test_commit_ownership.py |
-| `Readme.test_readme_describes_commit_ownership` (the "## Hooks and run log" section contains `every sdlc agent except sdlc-api-contract`, `git rebase` and `--show`; "## Design rules" contains `The agents never commit`, `` `feat: <slug>` ``, `` `fix: <slug>` `` and `` `git commit --fixup` ``, and `a commit by any agent other than the one-off setup agent`; "## The agents" contains `siblings, hand-over` and not `siblings, commit`; the README does not contain `until the agents stop committing`; "## What it does not do yet" contains `` `git --no-pager commit` `` and `` (`git commit-tree` is) ``) | R22 | unit | tests/test_commit_ownership.py |
-| **A1 new:** `Readme.test_readme_says_agents_do_not_work_around_a_denial` (`section(README.md, "## What it does not do yet")` contains `README_A1`, and it comes after `stops if an agent committed anyway.`) | R26, E24 | unit | tests/test_commit_ownership.py |
-| `Lookup.test_documented_lookup_finds_exactly_the_stage_commit` (a `TidyRepo` with `spec: x`, `tests: x`, and `feat: x-more` whose body is `tests: x`. The PIPELINE.md command for `tests: x` prints exactly the `tests: x` hash. After a `--fixup` of it, still only that hash. For `docs: x`, nothing. After a second commit with the subject `tests: x`, two hashes) | R14, E4 | integration | tests/test_commit_ownership.py |
+| **A2 changed:** `Readme.test_readme_describes_commit_ownership` (the "## Hooks and run log" section contains `every sdlc agent except sdlc-api-contract`, `git rebase` and `--show`; "## Design rules" contains `The agents never commit`, `` `feat: <slug>` ``, `` `fix: <slug>` `` and `` `git commit --fixup` ``, and `a commit by any agent other than the one-off setup agent`; "## The agents" contains `siblings, hand-over` and not `siblings, commit`; the README does not contain `until the agents stop committing`; "## What it does not do yet" contains (A2) `` The rules that deny `git push` and `git commit` match `git`, then only git's own options ``, (A2) `with quoted values`, (A2) `` `git 2>/dev/null commit` `` and `` (`git commit-tree` is) ``, and (A2) not `` `git --no-pager commit` ``) | R22, R27 | unit | tests/test_commit_ownership.py |
+| `Readme.test_readme_says_agents_do_not_work_around_a_denial` (A1, unchanged: `section(README.md, "## What it does not do yet")` contains `README_A1`, and it comes after `stops if an agent committed anyway.`) | R26, E24 | unit | tests/test_commit_ownership.py |
+| `Lookup.test_documented_lookup_finds_exactly_the_stage_commit` (a `TidyRepo` with `spec: x`, `tests: x`, and `feat: x-more` whose body is `tests: x`. The PIPELINE.md command for `tests: x` prints exactly the `tests: x` hash. After a `--fixup` of it, still only that hash. For `docs: x`, nothing. After a second commit with the subject `tests: x`, two hashes) | R14, E4, E31 | integration | tests/test_commit_ownership.py |
 | `FixedSubjects.test_tidy_folds_fixups_of_the_feature_subjects` (a `TidyRepo` with `spec: x` (docs/specs/x.md), `tests: x` (tests/test_x.py), `feat: x` (x.py), `docs: x` (README.md), then a fixup of each of the first three, touching only that commit's file. `sdlc-tidy x`: exit 0, stdout has `7 commits → 4`, `git log --format=%s main..HEAD --` is `docs: x`, `feat: x`, `tests: x`, `spec: x`, and HEAD's tree equals the tree of `refs/tags/sdlc/x/raw`) | R24, R9 | integration | tests/test_commit_ownership.py |
 | `FixedSubjects.test_tidy_folds_fixups_of_the_bug_subjects` (`tests: bug-1` (tests/test_bug.py), `fix: bug-1` (app.py), `docs: bug-1` (README.md), a fixup of `tests:` and one of `fix:`. `sdlc-tidy bug-1`: exit 0, `5 commits → 3`, subjects `docs: bug-1`, `fix: bug-1`, `tests: bug-1`) | R24, R20 | integration | tests/test_commit_ownership.py |
 | `Tidy.test_conflict_aborts_and_changes_nothing` (existing, unchanged: a fold that conflicts is refused, nothing changed) | E19 | integration | tests/test_tidy.py |
@@ -671,12 +837,7 @@ Starting point: branch `feature/commit-ownership` at b8f0269 (spec 1d31d93, test
 up so the guard would not see it (the documented-limits class). Claude Code's permission classifier denied it, nothing
 landed, and the implementer reported it. A prompt rule should back the hook. The user then added the second line, so
 that an agent may still read with the Read, Grep or Glob tool when the strict word rule over-blocks a read-only
-command.
-
-The test writer touches only tests/test_commit_ownership.py; the implementer touches only the nine agent files and
-README.md. Both work from this spec alone and can run in parallel: the two R25 lines, their placement and README_A1 are
-fixed above. The orchestrator commits the test writer's change as `fixup! tests: commit-ownership`, the implementer's as
-`fixup! feat: commit-ownership`, and this amendment as `fixup! spec: commit-ownership`.
+command. (A2) Amendment 2 replaces the text of both lines; the A1 steps below are done (c9cb70c, fcec6be, 46be149).
 
 ### Test-writer steps (A1)
 TA1. tests/test_commit_ownership.py: add `GUARD_RULE`, `GUARD_RULE_READ`, `GUARD_RULE_LINES`, `GUARD_RULE_SECTION` and
@@ -688,29 +849,91 @@ TA1. tests/test_commit_ownership.py: add `GUARD_RULE`, `GUARD_RULE_READ`, `GUARD
 
 ### Implementer steps (A1)
 IA1. Add the two R25 lines, in order and adjacent, to the nine agent files as the last two bullets of the section in
-     the placement table (Design, "Guard work-around rule"). Each goes on one line. Verify, for each of the nine files:
-     - `grep -c -x -F -- "- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial." <file>`
-       prints `1`;
-     - `grep -c -x -F -- "- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around." <file>`
-       prints `1`;
-     - `grep -A1 -x -F -- "- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial." <file>`
-       prints exactly the two lines, in that order.
+     the placement table (Design, "Guard work-around rule"). Each goes on one line. Verify each line with
+     `grep -c -x -F -- "<line>" <file>` (prints `1`) and the order with `grep -A1 -x -F -- "<first line>" <file>`.
      The CI frontmatter step still passes, because the frontmatter is unchanged.
 IA2. README.md: append README_A1 to the rule-5 limits bullet (Design, "Guard work-around rule"). Verify:
      `python3 -m unittest tests.test_commit_ownership tests.test_tidy.Docs -v` passes once TA1 exists, and
      `python3 -m unittest discover -s tests -v` passes (115 tests).
 
+## Amendment 2 (fix round after review)
+Starting point: branch `feature/commit-ownership` at 46be149 (stage commits 1d31d93 spec, fcb0036 tests, b8f0269 feat;
+fixups c9cb70c, fcec6be, 46be149; 115 tests pass; the spec review passed). It addresses these findings:
+- /code-review 1: the regex. Covered by R27, E26-E29 and the guard design.
+- /code-review 2: debugger step 6. Covered by R4, R20, E32 and E38.
+- /code-review 3: roles by path. Covered by R28, R11, R16, R20 and E33-E36.
+- /code-review 4: the bug slug. Covered by R29 and E31.
+- /code-review 5: the test harness environment. Covered by R30 and E30.
+- /code-review 7: the slug rule. Covered by R9 and E18.
+- Spec review W1 and W2: the two R25 lines. Covered by R25, E24 and E25.
+Finding 6 (the stale ~/.claude/CLAUDE.md) is not part of this branch.
+
+The test writer touches only tests/test_hooks.py and tests/test_commit_ownership.py. The implementer touches only
+hooks/guard.py, the nine agent files, PIPELINE.md and README.md. This spec fixes every text and decision the tests
+check, so the two can run in parallel. The orchestrator commits their changes as `fixup! tests: commit-ownership` and
+`fixup! feat: commit-ownership`, and this amendment as `fixup! spec: commit-ownership`.
+
+Both agents are governed by the live guard. A Bash command line that contains `git` with `push` or `commit` after
+git's options (for example a test string `git -C "/a b" push`) is denied to them, even inside `python3 -c`, by rules 1
+and 5. Exercise the new regex only through `python3 -m unittest` or a payload file written with the Write tool. If the
+guard denies a command, follow R25: do not rephrase it; stop and report. The spec writer's own check of the regex was
+denied that way (see Assumptions).
+
+### Test-writer steps (A2)
+TB1. tests/test_hooks.py:
+     - `run()` passes `dict(GIT_ENV, **(env or {}))` (R30);
+     - add the five "A2 new" GuardBash rows.
+     Verify against 46be149, in a git worktree outside the repository that you remove afterwards:
+     - the quoted-option rows fail with "None != 'deny'" on the forms with spaces and long options;
+     - `test_foreign_git_dir_does_not_change_the_decision` fails before the `run()` change (the inherited `GIT_DIR`
+       makes rule 2 deny) and passes after it;
+     - `test_git_options_before_other_commands_pass` passes already;
+     - every other test passes.
+TB2. tests/test_commit_ownership.py:
+     - `GUARD_RULE` and `GUARD_RULE_READ` get the A2 texts;
+     - the debugger test gets the A2 phrases;
+     - `test_every_agent_is_told_not_to_work_around_the_guard` gets the check for the old A1 texts;
+     - `Pipeline.test_commits_section`, `Pipeline.test_feature_pipeline_commit_points`,
+       `Pipeline.test_bug_pipeline_commit_points` and `Readme.test_readme_describes_commit_ownership` get the phrases
+       marked (A2) in their rows, added and removed.
+     Verify: against 46be149, exactly these tests fail, each on an A2 phrase or line. All other tests pass.
+
+### Implementer steps (A2)
+IB1. hooks/guard.py: `GIT_WORD`, `GIT_OPTION`, `GIT_PREFIX`, the new `PUSH_OR_PR` and `COMMIT`, and the docstring
+     sentence (Design, "Guard"). Verify: `python3 -m unittest tests.test_hooks -v` passes once TB1 exists. Write
+     payload files with the Write tool for `git -C "/a b" commit -m x` (sdlc-implementer, cwd a feature-branch scratch
+     repo) and `git -C "/a b" status`. Piped into `python3 -I hooks/guard.py`, the first prints the R6 deny and the
+     second prints nothing.
+IB2. The nine agent files:
+     - replace the two A1 lines with the two A2 lines, in place;
+     - agents/sdlc-debugger.md also gets the step-mode sentence and the step-8 text (Design, "Agent files").
+     Verify for each file:
+     - `grep -c -x -F -- "<A2 line>" <file>` prints `1` for both lines;
+     - `grep -c -F "to get past the guard; stop and report the denial." <file>` prints `0`;
+     - `python3 -m unittest tests.test_commit_ownership.AgentFiles -v` passes once TB2 exists.
+IB3. PIPELINE.md:
+     - the `### Commits` section, replaced as a whole;
+     - the parallel-steps bullet of feature step 4;
+     - the `### Bug pipeline` section, replaced as a whole (Design, "PIPELINE.md").
+     Verify: `python3 -m unittest tests.test_commit_ownership.Pipeline tests.test_commit_ownership.Lookup tests.test_tidy.Docs -v`
+     passes. The feature steps are still numbered 1-8, and the lookup command is still on one line.
+IB4. README.md: the limits bullet (Design, "README.md", A2). Verify:
+     `python3 -m unittest tests.test_commit_ownership.Readme tests.test_tidy.Docs -v` passes.
+IB5. Full run: `python3 -m unittest discover -s tests -v` passes (120 tests).
+
 ## Acceptance criteria
 - `python3 -m unittest discover -s tests -v` (Python 3.10, git 2.34.1 locally) → all tests pass, including
-  tests/test_commit_ownership.py; no test needs network access. (A1) 115 tests after Amendment 1.
+  tests/test_commit_ownership.py; no test needs network access. (A1) 115 tests after Amendment 1; (A2) 120 after
+  Amendment 2.
 - The same command under Python 3.12 in CI (.github/workflows/test.yml, unchanged) → passes, and so does the
   agent-frontmatter step.
 - `git diff main --stat` → only hooks/guard.py, (A1) the nine agent files, PIPELINE.md, README.md, tests/test_hooks.py,
   tests/test_commit_ownership.py and this spec.
 - `git diff main -- bin/ install.sh .github/` → empty.
 - (A1) `git diff main -- agents/sdlc-api-contract.md agents/sdlc-analyst.md agents/sdlc-spec-writer.md agents/sdlc-reviewer.md agents/sdlc-test-architect.md`
-  → exactly two added lines per file (the two R25 lines) and no removed line.
+  → exactly two added lines per file (the two R25 lines, A2 text) and no removed line.
 - `grep -n "siblings, commit" README.md PIPELINE.md agents/sdlc-debugger.md` → nothing.
+- (A2) `grep -n '\-\[cC\]\\s+\\S+' hooks/guard.py` → nothing (the old prefix is gone).
 
 ## Assumptions
 - **The stage commit is found by an exact subject match (awk), not `git log --grep`.** The brief suggested `--grep`.
@@ -733,11 +956,55 @@ IA2. README.md: append README_A1 to the rule-5 limits bullet (Design, "Guard wor
   decides.
 - **In parallel steps 3 and 4, `tests:` is committed before `feat:`.** That matches the sequential order and the
   tidy's fold map.
-- **Roles follow the agent in the feature pipeline and the file in the bug pipeline.** One debugger produces the test,
-  the fix and possibly docs, so only the file can tell them apart. In the feature pipeline, README edits by the
-  implementer belong to `feat:` and those by the doc writer to `docs:`, though sdlc-tidy puts both in code/docs.
-- **Documentation files in the bug pipeline** use the doc writer's file set (agents/sdlc-doc-writer.md:29-30):
-  `README*`, `CHANGELOG*`, `*.md`, files under `docs/` except `docs/specs/`.
+- **(A2, changed) Roles follow the agent in the feature pipeline and the path in the bug pipeline.** In both, the path
+  decides the sdlc-tidy role (R28). In the feature pipeline the path must also match the agent: the test writer's
+  files must be tests, and the implementer's and doc writer's code or docs. One debugger produces the test, the fix
+  and possibly docs, so only the path can tell them apart there.
+- **(A2, changed) Documentation files** are those whose name starts with `README` or `CHANGELOG`, in any folder, plus
+  everything under the top-level `docs/` folder outside `docs/specs/`. There is no `*.md` rule, so in this repo
+  agents/*.md and PIPELINE.md are code. There is no project override either (Non-goals). This replaces the A0 rule,
+  which used the doc writer's file set, including `*.md`.
+- **(A2, changed) The bug-pipeline slug** is fixed before the first commit. It is the first free candidate of
+  `<stem>`, `<stem>-fix`, `<stem>-fix-2`, … The stem is the spec's slug or the branch name, as before. The candidate
+  list starts with the stem itself, not with `<stem>-fix`, so a dedicated bug branch keeps its plain name
+  (`fix/login-crash` → `login-crash`). A stem that is already used, or whose raw tag exists from an earlier tidy,
+  moves on to `-fix`. "Used" means a stage subject in `<base>..HEAD` only. Older stage subjects on the base branch
+  don't matter, because the lookup only reads `<base>..HEAD`.
+- **(A2, new) The debugger may change files in step 6**, but only what verifying the fix needs. The finding takes this
+  as given, and the step report already left step 6 open, so the step-mode sentence now says "steps 4, 5 and 6", and
+  the hand-over lists step 5 and step 6 files together as fix files. The alternative is to forbid step-6 changes and
+  stop the run when one happens. That would also be consistent, but stricter for the debugger.
+- **(A2, new) The regression test must sit in a test path.** If no step-4 file is in the tests role, the run stops
+  before the first commit. Otherwise `tests: <slug>` would be empty, and the test would land in `fix:`.
+- **(A2, new) The feature pipeline now stops on a test-writer file outside the test paths**, for example a fixture in
+  `testdata/`. The test writer's rules allow fixtures and helpers anywhere, but such a file would put a code-role file
+  into `tests:`. Such projects add the folder to `.sdlc/test-paths`.
+- **(A2, new) A file keeps its role.** A change to a file that is already in a commit is a fixup of that commit's
+  role. Because the role comes from the path, this always agrees with R28, so no fixup mixes roles. The one exception
+  is a feature-pipeline file the person told the orchestrator to commit against its role.
+- **(A2, new) After a tidy, the new branch tip counts as "the commit you made last".** Without this, the HEAD check
+  would stop every run after a mid-branch tidy, for example a bug fix tidied on a feature branch.
+- **(A2, changed) The slug rule** combines sdlc-tidy's own checks (bin/sdlc-tidy:163-169) with the lookup's character
+  limit. The first character must be a letter or digit, so the `-` that sdlc-tidy rejects is caught. Then the slug
+  must pass `git check-ref-format "refs/tags/sdlc/<slug>/raw"`, which catches `.x`, `x.lock` and `x.`.
+- **(A2, new) Rule 1 gets the wider prefix too** (a changed non-goal). `PUSH_OR_PR` had the same `-[cC]\s+\S+` flaw,
+  so `git -C "/a b" push` got past the most important rule. Sharing `GIT_PREFIX` fixes both at once, and it only
+  denies more. To keep rule 1 as it was, build `PUSH_OR_PR` from the old prefix and drop the push test row.
+- **(A2, new) `GIT_OPTION` also accepts any long option and `-p`/`-P`.** So `git --no-pager commit` and
+  `git --no-pager push` are now caught, and the README no longer lists them as limits. As a side effect,
+  `git --help commit` is now denied to governed agents, which is harmless. `git 2>/dev/null commit`, `git-commit`,
+  aliases, and commit-making commands under other names stay uncaught.
+- **(A2, new) The regex was not run by the spec writer.** The guard denied the check command under rule 1, because
+  its test strings contained `git -C "/a b" push`. Following R25, the check was not retried in another form. The
+  table in the guard design comes from reading the regex, and the A2 test rows are the actual check. If a row fails
+  against the new regex, the test writer reports it as a test dispute; the regex is not changed to fit.
+- **(A2, new) `run()` passes `GIT_ENV` for every test in tests/test_hooks.py**, the run-log tests included. They need
+  no `GIT_*` variable. guard.py itself still inherits the caller's environment in `current_branch`, which is out of
+  scope.
+- **(A2, changed) The R25 lines** add "or reach its effect another way" (W1) and "is allowed and not a work-around;
+  carry on" (W2). "to get past the guard" is dropped from the first line, to keep it at 128 characters. README_A1 is
+  unchanged: it describes the rule in short and is still accurate.
+- **Documentation files in the bug pipeline** (A0 text, superseded by the A2 assumption above).
 - **The bug-pipeline slug is fixed at the first commit**, so all subjects and the tidy tag use one slug, even if the
   debugger names a spec later. This adjusts the tidy-step slug rule (PIPELINE.md:80-81) to "the one the commits use".
 - **The fix-round `--show` check (R17) is an addition.** It reuses the read-only preview to catch a mixed-role fixup
@@ -758,10 +1025,10 @@ IA2. README.md: append README_A1 to the rule-5 limits bullet (Design, "Guard wor
 - (A1) **Placement in agents with no Rules section.** The brief said "its rules section (Ground rules for the
   debugger)". The analyst, spec writer and reviewer have no `## Rules` section either, so they get the lines in Ground
   rules, as the debugger does. No new section is created.
-- (A1) **Two bullets, not one.** Each sentence gets its own bullet line (117 and 95 characters), so neither has to wrap
-  and the test can compare whole lines. One combined line would be 211 characters, far beyond the files' line width.
-  A fixed position (the last two bullets, in order) gives the implementer no choice to make. The test checks the
-  section, the order and that the lines are adjacent, not the position within the section.
+- (A1, A2) **Two bullets, not one.** Each sentence gets its own bullet line (A2: 128 and 124 characters), so neither has
+  to wrap and the test can compare whole lines. A fixed position (the last two bullets, in order) gives the implementer
+  no choice to make. The test checks the section, the order and that the lines are adjacent, not the position within
+  the section.
 - (A1) **The test pins the set of agent files** to the nine names. A tenth agent file fails the test until it is
   added to `GUARD_RULE_SECTION`, so a new agent cannot ship without the lines.
 - (A1) **README_A1 says "where it is enabled".** The permission classifier is a Claude Code feature that depends on
@@ -779,8 +1046,12 @@ None blocking.
 2. Commit-message linters: commitlint's default types include `feat`, `fix`, `docs` and `test`, but not `tests` or
    `spec`. A repo that enforces them in a commit-msg hook will reject `tests:` and `spec:` commits (E12 stops the run).
    Keep the subjects as chosen, or use `test:` instead of `tests:`?
-3. Rule 5 shares the raw-text limits of rules 1 and 2: `git --no-pager commit`, `git-commit` and aliases are not
-   caught, and a mention of `git commit` outside a plain read-only command (for example in a heredoc written to a
-   file) is denied. Should all three rules move to a word-based reading later, together with tidy-history's Q5?
-4. (A1) Answered: the user chose to add the second line, GUARD_RULE_READ ("Using the Read, Grep or Glob tool instead
-   of a denied read-only command is not a work-around."). R25 is now two lines (E25).
+3. (A2, narrowed) Rules 1, 2 and 5 still match raw text. `git 2>/dev/null commit`, `git-commit` and aliases are not
+   caught, and a mention of `git … commit` or `git … push` outside a plain read-only command is denied. This repo's own
+   test strings are an example: the spec writer's regex check was denied. Should all three rules move to a word-based
+   reading later, together with tidy-history's Q5?
+4. (A1) Answered: the user chose to add the second line, GUARD_RULE_READ. R25 is two lines (E25).
+5. (A2) Confirm the three judgement calls the lead shows before code:
+   - the debugger may change files in step 6, against the alternative of forbidding it;
+   - rule 1 gets the wider prefix too;
+   - the bug slug starts from the plain stem before `-fix`.
