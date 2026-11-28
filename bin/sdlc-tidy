@@ -557,19 +557,37 @@ def push_remote(repo, branch):
     return "origin"
 
 
+def looks_like_url(value):
+    """A2: a push remote given as a URL or a path, not a remote name: it has ://, starts with /, ./ or ../, or is
+    scp-like (a : at index 1 or later, before any /)."""
+    if "://" in value or value.startswith(("/", "./", "../")):
+        return True
+    colon, slash = value.find(":"), value.find("/")
+    return colon > 0 and (slash < 0 or colon < slash)
+
+
 def tidy_command():
     """Q9: the installed script, under $CLAUDE_CONFIG_DIR when it is set and not empty (as install.sh does)."""
     config = os.environ.get("CLAUDE_CONFIG_DIR")
-    return q(os.path.join(os.path.expanduser(config), "bin", "sdlc-tidy")) if config else "~/.claude/bin/sdlc-tidy"
+    if not config:
+        return "~/.claude/bin/sdlc-tidy"
+    return q(os.path.join(os.path.abspath(os.path.expanduser(config)), "bin", "sdlc-tidy"))  # A2: absolute
 
 
 def push_target(repo, branch, remote):
     """A1: the push always goes to the same branch name on <remote>. Returns (lease, tracked): the sha of
     refs/remotes/<remote>/<branch> (None: no tracking ref), and the other branch that branch.<branch>.merge names on
-    the same remote (None: no such branch), for the note."""
+    the same remote (None: no such branch), for the note. A2: none of this for a URL or path."""
+    if looks_like_url(remote):
+        return None, None
     merge = repo.git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
     upstream = repo.git("config", "--get", f"branch.{branch}.remote", check=False).stdout.strip()
-    name = merge[len("refs/heads/"):] if merge.startswith("refs/heads/") else ""
+    if merge.startswith("refs/heads/"):
+        name = merge[len("refs/heads/"):]
+    elif merge.startswith("refs/"):
+        name = ""
+    else:
+        name = merge  # A2: a short name (no refs/ prefix) is a branch name
     tracked = name if upstream == remote and name and name != branch else None
     tracking = repo.git("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}", check=False)
     lease = tracking.stdout.strip() if tracking.returncode == 0 and tracking.stdout.strip() else None
@@ -586,6 +604,8 @@ def remote_tag_state(repo, remote, tag):
     want = repo.out("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
     resolved = repo.git("remote", "get-url", "--push", "--", remote, check=False)  # local: no network
     url = resolved.stdout.splitlines()[0].strip() if resolved.returncode == 0 and resolved.stdout.strip() else ""
+    if not url and looks_like_url(remote):
+        url = remote  # A2: a URL or path given as the push remote is asked directly
     if not url:
         return None, None
     cmd = ["git", "-C", repo.top] + READ + ["ls-remote", "--tags", "--", url, f"refs/tags/{tag}"]

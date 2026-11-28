@@ -15,8 +15,7 @@ Rules:
      rule 4. Checked after rule 2 and before rule 4.
   Rules 1, 2 and 5 are strict word rules like rule 4. Every word rule reads two texts, and a hit in either counts:
   the normalised text (line continuations removed, a $ before a quote dropped, quotes and backslashes removed) and
-  the text with only quotes and backslashes removed. A command that has the word push or commit, and also a word
-  that may run git (git, gh, sh, bash, eval, xargs, -c, -e) or any of the characters $ ` * ? [ {, or the words
+  the text with only quotes and backslashes removed. A command that has the word push or commit, or the words
   gh ... pr ... create/merge/new, or gh ... api ... pulls, is denied unless it is a plain read-only command or a
   plain --show run. They parse no git options.
   Fail closed: an unusable .sdlc/test-paths denies every sdlc-implementer edit, and any other error while checking
@@ -35,10 +34,6 @@ import sys
 WORD_CHARS = "A-Za-z0-9_"  # a word is not touched by one of these on either side
 COMMIT_WORD = re.compile(rf"(?<![{WORD_CHARS}])commit(?![{WORD_CHARS}])")  # rules 2 and 5
 PUSH_WORD = re.compile(rf"(?<![{WORD_CHARS}])push(?![{WORD_CHARS}])")      # rule 1
-GIT_OR_GH_WORD = re.compile(rf"(?<![{WORD_CHARS}])(?:git|gh)(?![{WORD_CHARS}])")  # rules 1, 2 and 5 (K6)
-MAYBE_GIT = set("$`*?[{")  # expansion characters that could produce a git or gh word at run time
-MAYBE_GIT_WORD = re.compile(rf"(?<![{WORD_CHARS}])(?:sh|bash|eval|xargs)(?![{WORD_CHARS}])"
-                            rf"|(?<![{WORD_CHARS}-])-[ce](?![{WORD_CHARS}])")  # words that may run git built at run time
 GH_WORD = re.compile(r"\bgh\b")
 PR_WORD = re.compile(r"\bpr\b")
 PR_WRITE = re.compile(r"\b(?:create|merge|new)\b")
@@ -244,25 +239,16 @@ def after(text, *words):
     return True
 
 
-def names_git(command, texts):
-    """K6: a word that may run git (git, gh, sh, bash, eval, xargs, -c, -e) in either text, or an expansion
-    character ($ ` * ? [ {) in the raw command (fail closed)."""
-    return (any(GIT_OR_GH_WORD.search(t) or MAYBE_GIT_WORD.search(t) for t in texts)
-            or any(c in MAYBE_GIT for c in command))
-
-
 def pushes(command):
-    """Rule 1: push with a git/gh word, gh ... pr ... create/merge/new, or gh ... api ... pulls; unless excepted."""
-    texts = word_texts(command)
-    hit = ((any(PUSH_WORD.search(t) for t in texts) and names_git(command, texts))
-           or any(after(t, GH_WORD, PR_WORD, PR_WRITE) or after(t, GH_WORD, API_WORD, PULLS_WORD) for t in texts))
+    """Rule 1: the word push, gh ... pr ... create/merge/new, or gh ... api ... pulls; unless excepted."""
+    hit = any(PUSH_WORD.search(t) or after(t, GH_WORD, PR_WORD, PR_WRITE) or after(t, GH_WORD, API_WORD, PULLS_WORD)
+              for t in word_texts(command))
     return bool(hit) and not (read_only_use(command) or show_run(command))
 
 
 def commits(command):
-    """Rules 2 and 5: commit with a git/gh word in either text, unless plain read-only or a --show run."""
-    texts = word_texts(command)
-    hit = any(COMMIT_WORD.search(t) for t in texts) and names_git(command, texts)
+    """Rules 2 and 5: the word commit in either text, unless plain read-only or a --show run."""
+    hit = any(COMMIT_WORD.search(t) for t in word_texts(command))
     return bool(hit) and not (read_only_use(command) or show_run(command))
 
 
