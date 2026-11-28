@@ -1,5 +1,5 @@
 # The orchestrator commits each stage; the agents don't commit
-Status: approved at gate 2; Amendment 1 (no work-arounds of a guard denial); Amendment 2 (fix round after review); Amendment 3 (word rules for push and commit) · Author: sdlc-spec-writer · Date: 2026-11-28
+Status: approved at gate 2; Amendment 1 (no work-arounds of a guard denial); Amendment 2 (fix round after review); Amendment 3 (word rules for push and commit); merged with known issues (see "Known issues") · Author: sdlc-spec-writer · Date: 2026-11-28
 
 Amendment 1 adds R25, R26, E24, E25, two test-plan rows and the "Amendment 1" section. It changes R5, one goal, one
 non-goal, the Files table and one acceptance criterion. Changed or new items are marked (A1). The user answered
@@ -22,6 +22,9 @@ trigger linear. It adds R31, R32, E39-E44, four test-plan rows and the "Amendmen
   README_A1;
 - E20, E26-E29, several test rows, one goal, one non-goal, the acceptance criteria and the assumptions.
 Its items are marked (A3).
+
+At gate 3, at f80448d (124 tests pass, the spec review passed), the branch merges with the issues listed in "Known
+issues". That section adds no requirement.
 
 ## Summary
 The pipeline agents stop committing. The orchestrator (the main Claude Code session) commits each stage's work as one
@@ -55,19 +58,22 @@ change `bin/sdlc-tidy`.
   sdlc-api-contract (:79). These four have only `## Ground rules (shared by all sdlc- agents)`: sdlc-analyst (:22),
   sdlc-spec-writer (:21), sdlc-reviewer (:21) and sdlc-debugger (:21). Every one of the nine declares the guard hook in
   its frontmatter (.github/workflows/test.yml:13-18 checks that).
-- **Guard.** hooks/guard.py lists its rules in the module docstring (hooks/guard.py:6-12). `COMMIT` is the regex
-  `\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b` (hooks/guard.py:24). A denial goes through `deny(reason)`
-  (hooks/guard.py:36-42). Only agents whose `agent_type` starts with `sdlc-` are governed (hooks/guard.py:149-151). The
-  Bash rules are checked in order: push/PR (rule 1, :159-160), commit on main or master (rule 2, :161-162), then
-  rebase/pull/sdlc-tidy (rule 4, :163-166). `read_only_use(command)` (hooks/guard.py:85-103) is rule 4's read-only
-  exception. install.sh links the repo's `hooks/` folder into `~/.claude/hooks/sdlc-agents` (install.sh:35-36), so a
-  change to hooks/guard.py takes effect at once for every agent, including the agents working on this branch.
-- **What `COMMIT` matches** (checked with Python 3.10 on the regex as it is): it denies `git commit -m x`,
-  `git commit --fixup=abc`, `git -C /x commit`, `git -c a=b commit`, `cd x && git commit`, `bash -c "git commit -m x"`,
-  `/usr/bin/git commit`, `git commit-tree …` (the match ends at the word boundary before `-tree`), `echo git commit`
-  and `grep -n "git commit" README.md`. It does not match `git --no-pager commit`, `git 2>/dev/null commit`,
-  `git-commit`, `/usr/lib/git-core/git-commit`, `git -c alias.ci=commit ci`, `git ci`, `git merge`, `git cherry-pick`,
-  `git revert`, `git am`, `git stash`, `git add`, `git reset` or `git log --grep commit`.
+- **Guard, at the base f01c811** (historical; these line numbers are the base's). hooks/guard.py lists its rules in the
+  module docstring (hooks/guard.py:6-12). At the base, `COMMIT` was the regex
+  `\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b` (hooks/guard.py:24). A2 widened that regex, and A3 removed it in favour of
+  the word rule (R27). A denial goes through `deny(reason)` (hooks/guard.py:36-42). Only agents whose `agent_type`
+  starts with `sdlc-` are governed (hooks/guard.py:149-151). The Bash rules are checked in order: push/PR (rule 1,
+  :159-160), commit on main or master (rule 2, :161-162), then rebase/pull/sdlc-tidy (rule 4, :163-166).
+  `read_only_use(command)` (hooks/guard.py:85-103) is rule 4's read-only exception. install.sh links the repo's
+  `hooks/` folder into `~/.claude/hooks/sdlc-agents` (install.sh:35-36), so a change to hooks/guard.py takes effect at
+  once for every agent, including the agents working on this branch.
+- **What the base `COMMIT` regex matched** (historical, before A2 and A3; checked with Python 3.10 at the base). It
+  denied `git commit -m x`, `git commit --fixup=abc`, `git -C /x commit`, `git -c a=b commit`, `cd x && git commit`,
+  `bash -c "git commit -m x"`, `/usr/bin/git commit`, `git commit-tree …` (the match ended at the word boundary before
+  `-tree`), `echo git commit` and `grep -n "git commit" README.md`. It did not match `git --no-pager commit`,
+  `git 2>/dev/null commit`, `git-commit`, `/usr/lib/git-core/git-commit`, `git -c alias.ci=commit ci`, `git ci`,
+  `git merge`, `git cherry-pick`, `git revert`, `git am`, `git stash`, `git add`, `git reset` or
+  `git log --grep commit`. The guard as merged decides as the table in Design, "Guard" shows.
 - (A2) **Review findings at 46be149** (stage commits 1d31d93, fcb0036, b8f0269, fixups c9cb70c, fcec6be, 46be149; 115
   tests pass; the spec review passed). The guard and its test harness:
   - At hooks/guard.py:26-27, `PUSH_OR_PR` and `COMMIT` share the prefix `-[cC]\s+\S+`, which stops at the first space
@@ -1082,16 +1088,20 @@ IC5. Full run: `python3 -m unittest discover -s tests -v` passes (124 tests).
   But `--grep` matches any line of the message, so a body line can match (shown in a scratch repo). It is also a
   regex, so a `.` in the slug would need escaping. Comparing `%s` exactly needs no escaping, as long as the slug has
   no backslash or quote. The slug rule (letters, digits, `.`, `_`, `-`) guarantees that.
-- **Rule 5 has rule 4's read-only exception** (`read_only_use`, reused unchanged). Without it, every governed agent
-  running `grep -n "git commit" …` or `echo git commit` would be told it "may not commit", which is wrong and confusing.
-  The reviewer and the doc writer read files that mention commits all the time. The exception opens no bypass: a
-  segment that runs `git commit` is never read-only. The brief said "reuse the existing COMMIT regex", and it is
-  reused; the exception is an addition for the person to confirm.
+- **(A3, updated) Rule 5 has rule 4's read-only exception** (`read_only_use`, reused unchanged). Without it, every
+  governed agent running `grep -n "git commit" …` or `echo git commit` would be told it "may not commit", which is
+  wrong and confusing. The reviewer and the doc writer read files that mention commits all the time. The exception
+  opens no bypass: a segment that runs `git commit` is never read-only.
+  - The first brief said "reuse the existing COMMIT regex". A0 did, A2 widened it, and A3 replaced it with the word
+    rule `commits()` (R27). The exception applies to the word rule as it did to the regex.
+  - As merged, rules 1 and 2 have the same exception (A3).
 - **Check order: rule 2, then rule 5, then rule 4.** On main, the more specific "work happens on a feature branch"
   reason wins. On a feature branch, a commit message with trigger words gets the commit reason (what to do instead),
   not rule 4's.
 - **`MAY_COMMIT` is an exact name**, so a future `sdlc-api-contract-v2` would be governed until it is added.
-- **`git commit-tree` is denied** as a side effect of the regex. That is accepted: no stage agent needs it.
+- **(A3, updated) `git commit-tree` is denied**, because `commit-tree` holds the word `commit` (R27: `-` is not a word
+  character). Under the base regex it was denied as a side effect of the word boundary before `-tree`; the word rule
+  denies it on purpose. That is accepted: no stage agent needs it.
 - **Stage commits wait until the pipeline moves past the stage; fixups are made right after each run.** This matches
   the person's answer for the bug pipeline (commit after the go-ahead). It keeps re-runs within a stage (for example,
   the spec revised before gate 2 approval) in the stage commit, and it leaves work uncommitted while the person
@@ -1213,6 +1223,43 @@ IC5. Full run: `python3 -m unittest discover -s tests -v` passes (124 tests).
   the rule-4 bullet or the guard bullet. The rule itself covers every denial.
 - (A1) **A README test row was added** besides the AgentFiles row, so R26 has a test, like every R.
 
+## Known issues (recorded at gate 3, not fixed on this branch)
+The branch merges with these known issues, in priority order. None of them adds a requirement here; each has a
+planned home.
+- **K1 (regression, review F2).** A plain `sdlc-tidy <slug> --show` run by an agent is denied when the slug contains
+  the word `commit` or `push`, because `pushes()` and `commits()` lack rule 4's `show_run` exception. Fix:
+  `not (read_only_use(command) or show_run(command))` in both. → follow-up branch.
+- **K2.** A backslash-newline inside a trigger word (`git com\` + newline + `mit`, `git pu\` + newline + `sh`) gets
+  past rules 1, 2, 4 and 5, because the quote strip removes the backslash but keeps the newline. Fix: remove each
+  backslash-newline before the quote strip. → follow-up branch.
+- **K3.** `$'…'` or `$"…"` inside the word (``git com$'m'it``) gets past rules 1, 2, 4 and 5. Fix: handle a `$` before a
+  quote in the strip. → follow-up branch.
+- **K4.** Brace expansion inside the word (`git co{m,}mit`, `git pu{s,}h`) gets past rules 1, 2, 4 and 5.
+  → follow-up branch.
+- **K5 (pre-existing).** Rule 1 does not catch `gh pr new` (an alias of `create`) or `gh api -X POST …/pulls`.
+  → follow-up branch.
+- **K6.** Test runs whose paths or arguments contain the words are over-blocked, for example
+  `go test ./internal/push/...` and `pytest tests/push/`. Fix idea: match `push` and `commit` only after a `git` or
+  `gh` word, keeping the quote strip. → follow-up branch.
+- **K7.** sdlc-api-contract's commit messages that mention pull are denied by rule 4, and the README no longer says so.
+  → follow-up branch.
+- **K8.** Role order: `docs/testing/test-strategy.md` matches the default `testing/` test path before the `docs/`
+  rule, so it counts as tests, not docs. Fix: check `docs/` before the test paths, or exclude `docs/` from the
+  default test paths. → follow-up branch.
+- **K9.** The bug-slug check (R29 b) tests only `refs/tags/sdlc/<slug>/raw`. sdlc-tidy's `tag_clash` also refuses
+  `refs/tags/sdlc`, `refs/tags/sdlc/<slug>`, and anything under `refs/tags/sdlc/<slug>/raw/`. → follow-up branch.
+- **K10.** The 0.5 s timing bound (R32) includes interpreter start-up and may flake on a slow CI runner. Fix: time the
+  decision functions in-process, or raise the bound. → follow-up branch.
+- **Still open from spec 1 (docs/specs/tidy-history.md, "Known issues"):** each → follow-up branch.
+  - tidy-history K2: the printed commands do not shell-quote the slug, branch, tag and remote;
+  - tidy-history K3: a bad `.sdlc/test-paths` regex or a non-UTF-8 `.sdlc/test-cmd` gives a traceback instead of a
+    refusal;
+  - tidy-history K4: the printed push assumes the same remote branch name and is not pinned to the raw commit;
+  - tidy-history K5: the printed `~/.claude/bin/sdlc-tidy` ignores `CLAUDE_CONFIG_DIR`;
+  - tidy-history K6 (priority): the guard crashes on an invalid `.sdlc/test-paths` regex, so rule 3 fails open.
+- **Tidy-history Q5 is superseded.** It asked whether rules 1 and 2 should stop matching raw text. A3 made rules 1, 2
+  and 5 word rules like rule 4. The gaps that remain are K2-K4 and K6 above.
+
 ## Open questions
 None blocking.
 1. Confirm the read-only exception for rule 5 (Assumptions). Without it, a governed agent's `grep "git commit" …` is
@@ -1221,7 +1268,8 @@ None blocking.
    `spec`. A repo that enforces them in a commit-msg hook will reject `tests:` and `spec:` commits (E12 stops the run).
    Keep the subjects as chosen, or use `test:` instead of `tests:`?
 3. (A3, answered) Rules 1, 2 and 5 now use a word-based reading, as asked here and in tidy-history's Q5. What is left
-   are the shared limits: words built at run time, aliases, scripts, `gh api`, and rule 2's branch coming from `cwd`.
+   are the shared limits: words built at run time, aliases, scripts, `gh api`, and rule 2's branch coming from `cwd`
+   (see "Known issues", K2-K6).
 4. (A1) Answered: the user chose to add the second line, GUARD_RULE_READ. R25 is two lines (E25).
 5. (A2, A3) Confirm the judgement calls the lead shows before code:
    - the debugger may change files in step 6, against the alternative of forbidding it;
