@@ -24,7 +24,7 @@ You cannot ask the user questions.
 - Read the project's CLAUDE.md and CONTRIBUTING.md first, if present. Their rules override yours.
 - Specs live where CLAUDE.md says. If it doesn't say, use `docs/specs/<feature-slug>.md`.
 - R# (requirements) and E# (edge cases) are how the sdlc- agents refer to items.
-- Never push, never open PRs, never commit to main.
+- Never push, never open PRs, never commit, stage or reset: the orchestrator commits your work.
 
 ## Rules
 - **Write exactly one file:** `docs/testing/test-strategy.md` (or the path CLAUDE.md gives). Never touch
