@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -12,11 +13,11 @@ GUARD = os.path.join(ROOT, "hooks", "guard.py")
 RUN_LOG = os.path.join(ROOT, "hooks", "run_log.py")
 
 
-def run(script, payload, env=None):
+def run(script, payload, env=None, timeout=20):
     # commit-ownership R30: GIT_ENV (defined below, read at call time), so a GIT_DIR in the caller's shell cannot
     # change a decision.
     out = subprocess.run([sys.executable, script], input=json.dumps(payload), capture_output=True, text=True,
-                         env=dict(GIT_ENV, **(env or {})), timeout=20)
+                         env=dict(GIT_ENV, **(env or {})), timeout=timeout)
     return out
 
 
@@ -35,6 +36,8 @@ def reason(out):
 # Rule 5 (docs/specs/commit-ownership.md, R6): the reason every governed agent gets for a commit.
 COMMIT_REASON = ("{} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
                  "Leave your changes in the working tree and report.")
+# Rule 1 (commit-ownership A3): the reason every sdlc agent gets for a push or a pull-request write.
+PUSH_REASON = "{} may not push or open/merge a pull request. Stop and report: the person does that at the final gate."
 # Every sdlc agent that rule 5 governs: all but sdlc-api-contract (an exact name, so sdlc-api-contract-x is governed).
 GOVERNED = ("sdlc-analyst", "sdlc-spec-writer", "sdlc-test-writer", "sdlc-implementer", "sdlc-reviewer",
             "sdlc-doc-writer", "sdlc-debugger", "sdlc-test-architect", "sdlc-other", "sdlc-api-contract-x")
@@ -76,8 +79,8 @@ class GuardBash(unittest.TestCase):
                         "gh pr create --fill", "gh pr merge 12"):
             self.assertEqual(self.bash(command), "deny", command)
 
-    def test_other_git_commands_pass(self):
-        for command in ("git status", "git stash push -m wip", "git log --oneline", "npm test", "gh pr view 3"):
+    def test_other_git_commands_pass(self):  # commit-ownership A3 (R27, E39): `git stash push` is now denied by design
+        for command in ("git status", "git log --oneline", "npm test", "gh pr view 3"):
             self.assertIsNone(self.bash(command), command)
 
     def test_main_session_and_other_agents_are_not_governed(self):
@@ -167,8 +170,10 @@ class GuardBash(unittest.TestCase):
             for command in self.QUOTED_COMMITS:
                 self.assertIsNone(self.bash(command, "sdlc-api-contract", cwd=repo), f"sdlc-api-contract: {command!r}")
 
-    def test_commit_on_main_with_quoted_git_options_is_denied(self):  # Covers: R27, R7, E27 (commit-ownership A2)
-        commands = ('git -C "/a b" commit -m x', 'git -c user.name="A B" commit -m x', "git --no-pager commit -m x")
+    # Covers: R27, R7, E27, E40 (commit-ownership A2, A3)
+    def test_commit_on_main_with_quoted_git_options_is_denied(self):
+        commands = ('git -C "/a b" commit -m x', 'git -c user.name="A B" commit -m x', "git --no-pager commit -m x",
+                    "git -c a=b \\\ncommit -m x", "git -C $(pwd) commit -m x")  # A3: a line continuation, $(...)
         with GitRepo("main") as repo:
             for agent in ("sdlc-implementer", "sdlc-api-contract"):
                 for command in commands:
@@ -176,6 +181,9 @@ class GuardBash(unittest.TestCase):
                     self.assertEqual(self.bash_reason(command, agent, cwd=repo),
                                      f"{agent} may not commit on main. Stop and report: work happens on a feature "
                                      "branch.", f"{agent}: {command!r}")
+                # A3: rule 2 has the read-only exception too.
+                for command in ("git log --grep commit", 'grep -n "git commit" README.md'):
+                    self.assertIsNone(self.bash(command, agent, cwd=repo), f"{agent}: {command!r}")
 
     def test_push_with_quoted_or_long_git_options_is_denied(self):  # Covers: R27, E28 (commit-ownership A2)
         commands = ('git -C "/a b" push', 'git -c x="a b" push origin', "git --no-pager push",
@@ -187,9 +195,9 @@ class GuardBash(unittest.TestCase):
                     self.assertTrue(self.bash_reason(command, agent, cwd=repo).startswith(f"{agent} may not push"),
                                     f"{agent}: {command!r}")
 
-    def test_git_options_before_other_commands_pass(self):  # Covers: R27, E29 (commit-ownership A2)
-        commands = ('git -C "/a b" status', 'git -C "/a b" log --format=commit',
-                    'git -c user.name="A B" log --grep commit', "git --no-pager log", "git stash push -m wip")
+    def test_git_options_before_other_commands_pass(self):  # Covers: R27, E29 (commit-ownership A2, A3)
+        # A3: the forms with the word commit or push moved to test_word_rules_over_block_by_design.
+        commands = ('git -C "/a b" status', 'git -C "/a b" log --oneline', "git --no-pager log")
         with GitRepo("feature/x") as repo:
             for agent in GOVERNED:
                 for command in commands:
@@ -202,6 +210,73 @@ class GuardBash(unittest.TestCase):
                 self.assertIsNone(self.bash("git commit -m x", "sdlc-api-contract", cwd=feature_repo))
                 self.assertEqual(self.bash_reason("git commit -m x", "sdlc-implementer", cwd=feature_repo),
                                  COMMIT_REASON.format("sdlc-implementer"))
+
+    # commit-ownership Amendment 3 (R27, R31, R32): rules 1, 2 and 5 are strict word rules, like rule 4.
+    def test_former_regex_bypasses_are_denied(self):  # Covers: R27, E26, E28 (commit-ownership A3)
+        commits = ("git -c a=b \\\ncommit -m x", "git -C $(git rev-parse --show-toplevel) commit -m x",
+                   "git --attr-source HEAD commit -m x", "git 2>/dev/null commit -m x", "git-commit -m x",
+                   "/usr/lib/git-core/git-commit -m x", "git co''mmit -m x", r"git co\mmit -m x")
+        pushes = ("git -c a=b \\\npush", "git -C $(pwd) push", "git --attr-source HEAD push", "git pu''sh",
+                  "gh -R o/r pr create", "gh pr  merge 12")
+        with GitRepo("feature/x") as repo:
+            for command in commits:
+                with self.subTest(command=command):
+                    for agent in GOVERNED:
+                        self.assertEqual(self.bash_reason(command, agent, cwd=repo), COMMIT_REASON.format(agent),
+                                         f"{agent}: {command!r}")
+                    self.assertIsNone(self.bash(command, "sdlc-api-contract", cwd=repo),
+                                      f"sdlc-api-contract: {command!r}")
+            for command in pushes:
+                with self.subTest(command=command):
+                    for agent in self.SDLC_AGENTS:
+                        self.assertEqual(self.bash_reason(command, agent, cwd=repo), PUSH_REASON.format(agent),
+                                         f"{agent}: {command!r}")
+
+    def test_word_rules_over_block_by_design(self):  # Covers: R27, R7, E29, E39 (commit-ownership A3)
+        commits = ("git commit-graph write", "git merge --no-commit x", "git -c commit.gpgsign=false log",
+                   'git -C "/a b" log --format=commit', 'git -c user.name="A B" log --grep commit')
+        pushes = ("git stash push -m wip", 'git commit -m "Add push notifications"')  # rule 1 comes first
+        with GitRepo("feature/x") as repo:
+            for command in commits:
+                with self.subTest(command=command):
+                    for agent in GOVERNED:
+                        self.assertEqual(self.bash_reason(command, agent, cwd=repo), COMMIT_REASON.format(agent),
+                                         f"{agent}: {command!r}")
+            for command in pushes:
+                with self.subTest(command=command):
+                    for agent in self.SDLC_AGENTS:
+                        self.assertEqual(self.bash_reason(command, agent, cwd=repo), PUSH_REASON.format(agent),
+                                         f"{agent}: {command!r}")
+
+    def test_words_inside_other_words_and_read_only_mentions_pass(self):  # Covers: R27, E40 (commit-ownership A3)
+        commands = ("pushd /tmp", "python3 -m unittest tests.test_commit_ownership",
+                    "python3 -c \"print('committed')\"", "echo git push", 'grep -n "git push" README.md',
+                    "git log --oneline --grep push", "gh pr view 3")
+        with GitRepo("feature/x") as repo:
+            for command in commands:
+                with self.subTest(command=command):
+                    for agent in self.SDLC_AGENTS:
+                        self.assertIsNone(self.bash(command, agent, cwd=repo), f"{agent}: {command!r}")
+
+    def test_guard_decides_quickly_on_long_commands(self):  # Covers: R32, R31, E41, E44 (commit-ownership A3)
+        bound = 0.5  # seconds per guard subprocess, interpreter start-up included
+        cases = (("git " + "--git-dir=v " * 5000 + "status", None),
+                 ("git " + "--git-dir=v " * 40 + "x", None),
+                 ("git " + "--git-dir=v " * 5000 + "commit", COMMIT_REASON.format("sdlc-implementer")))
+        with GitRepo("feature/x") as repo:
+            for command, expected in cases:
+                label = f"{command[:30]}... ({len(command)} characters)"
+                with self.subTest(command=label):
+                    payload = {"agent_type": "sdlc-implementer", "tool_name": "Bash",
+                               "tool_input": {"command": command}, "cwd": repo}
+                    start = time.monotonic()
+                    try:
+                        out = run(GUARD, payload, {"CLAUDE_PROJECT_DIR": repo}, timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self.fail(f"the guard took more than 5 s on {label}")
+                    elapsed = time.monotonic() - start
+                    self.assertEqual(reason(out), expected, label)
+                    self.assertLess(elapsed, bound, f"the guard took {elapsed:.3f} s on {label}")
 
     # Rule 4 (docs/specs/tidy-history.md, R21 as of Amendment 2): a strict word rule. A command that mentions rebase,
     # sdlc-tidy or git ... pull is denied unless it is a plain read-only use or a plain `sdlc-tidy <slug> --show` run.
@@ -251,7 +326,8 @@ class GuardBash(unittest.TestCase):
             "~/.claude/bin/sdlc-tidy x --show --base main", "bin/sdlc-tidy x --show --allow-mixed --base origin/main",
             "/home/u/.claude/bin/sdlc-tidy tidy-history --show"))
 
-    def test_read_only_uses_pass(self):  # Covers: R21; commit-ownership R7, R23 (a plain commit is now a rule-5 case)
+    # Covers: R21; commit-ownership R7, R23 (a plain commit is now a rule-5 case), R27 (A3: `git stash push` is denied)
+    def test_read_only_uses_pass(self):
         with GitRepo("feature/x") as repo:  # a feature branch, so rule 2 (commit on main) stays out of the way
             self.assertNoDecision((
                 # read-only uses of a mentioned word
@@ -264,7 +340,7 @@ class GuardBash(unittest.TestCase):
                 "test -x bin/sdlc-tidy && echo ok", "git log --oneline --grep pull",
                 # no trigger at all
                 "python3 -m unittest discover -s tests", "git status",
-                "echo 'unterminated", "git stash push -m wip", "npm test", "gh pr view 3"), cwd=repo)
+                "echo 'unterminated", "npm test", "gh pr view 3"), cwd=repo)
 
     # Covers: R21, E27 (over-blocking is intended); commit-ownership R7, E14: for sdlc-api-contract, rule 4 is what
     # denies the three commits below (rule 5 does for the others).
