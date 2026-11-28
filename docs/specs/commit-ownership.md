@@ -1,5 +1,5 @@
 # The orchestrator commits each stage; the agents don't commit
-Status: approved at gate 2; Amendment 1 (no work-arounds of a guard denial); Amendment 2 (fix round after review); Amendment 3 (word rules for push and commit); merged with known issues (see "Known issues") · Author: sdlc-spec-writer · Date: 2026-11-28
+Status: approved at gate 2; Amendment 1 (no work-arounds of a guard denial); Amendment 2 (fix round after review); Amendment 3 (word rules for push and commit); merged with known issues (see "Known issues"); README limits text corrected at gate 3 · Author: sdlc-spec-writer · Date: 2026-11-28
 
 Amendment 1 adds R25, R26, E24, E25, two test-plan rows and the "Amendment 1" section. It changes R5, one goal, one
 non-goal, the Files table and one acceptance criterion. Changed or new items are marked (A1). The user answered
@@ -24,7 +24,10 @@ trigger linear. It adds R31, R32, E39-E44, four test-plan rows and the "Amendmen
 Its items are marked (A3).
 
 At gate 3, at f80448d (124 tests pass, the spec review passed), the branch merges with the issues listed in "Known
-issues". That section adds no requirement.
+issues". That section adds no requirement. (G3) At a3a47fd the README limits text was corrected so that it does not
+overclaim. A3's text said "Quoted values, git's own options and line continuations do not help", which K2 and K3
+show is false. That correction changes R22, R26, the A3 goal, the README design text, the Readme test row, K7 and
+one assumption, each marked (G3).
 
 ## Summary
 The pipeline agents stop committing. The orchestrator (the main Claude Code session) commits each stage's work as one
@@ -153,9 +156,14 @@ Goals
 - (A1) Every agent file tells the agent not to rephrase, split or wrap a denied command, and to stop and report the
   denial instead. It also says that using the Read, Grep or Glob tool instead of a denied read-only command is not a
   work-around.
-- (A3, replaces the A2 goal) Rules 1, 2 and 5 are strict word rules, like rule 4. Quoted values, git's own options,
-  line continuations and `$(…)` values cannot hide `push` or `commit`, and every guard decision takes linear time. The
-  bug pipeline sorts files by role the way sdlc-tidy does, and its slug never clashes with a slug already on the branch.
+- (A3, G3; replaces the A2 goal) Rules 1, 2 and 5 are strict word rules, like rule 4, and every guard decision takes
+  linear time. These cannot hide `push` or `commit`:
+  - quotes and backslashes that wrap a whole word;
+  - git's own options and quoted option values;
+  - a line continuation between words;
+  - a `$(…)` value.
+  Splitting the word itself still can (Known issues K2-K4). The bug pipeline sorts files by role the way sdlc-tidy
+  does, and its slug never clashes with a slug already on the branch.
 
 Non-goals (do not build these)
 - No change to bin/sdlc-tidy. The M19 hint about plain commits goes to a follow-up branch.
@@ -260,16 +268,23 @@ R21. Feature pipeline text: the gate-3 summary lists the commits with `git log -
     fixup folds into its own stage. "Throughout" names "an agent committed" as a broken rule. The existing phrases
     checked by tests/test_tidy.py `Docs` stay.
 README.md
-R22. (A3) README.md must (exact text in Design):
+R22. (A3, G3) README.md must (exact text in Design):
     - describe rule 5 in the guard bullet, including the phrase "every sdlc agent except sdlc-api-contract". (A3) It
       describes rules 1, 2, 4 and 5 as strict word rules, with their over-blocking;
     - say in the "Clean history, raw kept" row that the agents never commit and the orchestrator does, with the subjects;
     - add the commit denial to the "Rules that must hold are hooks" row;
     - change the debugger row's step list to end with "siblings, hand-over";
     - remove the K1 bullet ("Known issue: until the agents stop committing …");
-    - add a bullet to "What it does not do yet" on the limits of the push and commit rules. (A3) It covers words built
-      at run time, aliases, scripts and commands that commit under another name, and rule 2's branch coming from the
-      folder, not from `-C`. It no longer lists options or quoted values as gaps.
+    - add a bullet to "What it does not do yet" on the limits of the push and commit rules. (G3) It covers:
+      - what is not caught: words built at run time, aliases, scripts, commands that commit under another name, and
+        the known bypasses inside a word (backslash-newline, `$'…'`/`$"…"`, brace expansion);
+      - `gh pr new` and `gh api -X POST …/pulls`;
+      - the over-blocking cases: test paths or arguments with the words, and sdlc-api-contract commit messages that
+        mention pull;
+      - that quotes and backslashes that only wrap a whole word do not help, nor do git's own options;
+      - rule 2's branch coming from the folder, not from `-C`.
+      It must not claim that quoted values, options and line continuations in general "do not help". It ends with a
+      link to this spec's "Known issues".
 Tests and compatibility
 R23. The new and changed tests follow tidy-history R25: no network, no global git identity, and no global or system
     git config. `python -m unittest discover -s tests -v` picks them up with no CI change.
@@ -281,8 +296,9 @@ R25. (A1, A2) Every agent file in agents/ (all nine) must contain these two line
     the section given in Design, "Guard work-around rule". A2 replaces both lines (spec review W1 and W2):
     - GUARD_RULE: `- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.`
     - GUARD_RULE_READ: `- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.`
-R26. (A1, A3) README.md's limits bullet on the push and commit rules in "What it does not do yet" must end with the
-    sentence README_A1. (A3) It now also says "or reach its effect another way":
+R26. (A1, A3, G3) README.md's limits bullet on the push and commit rules in "What it does not do yet" must contain the
+    sentence README_A1, after the sentence on the HEAD check. (G3) The bullet then ends with the link to this spec's
+    "Known issues", and nothing else follows README_A1. (A3) README_A1 says "or reach its effect another way":
     `Every agent is also told not to rephrase, split or wrap a denied command to get past the guard, or reach its effect another way; Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the backstops.`
 Amendment 2
 R27. (A3, replaces A2's R27) hooks/guard.py's rules 1, 2 and 5 must be strict word rules over the command text with
@@ -344,9 +360,9 @@ R32. (A3) The guard must decide within 0.5 s, measured as one guard subprocess w
 | `agents/sdlc-debugger.md` | RULE after line 26; step-report item 3; step 8 → Hand over (A3 text); final report item 9; (A1, A2) the two R25 lines; (A2) step-mode sentence. |
 | (A1) `agents/sdlc-analyst.md`, `agents/sdlc-spec-writer.md`, `agents/sdlc-reviewer.md`, `agents/sdlc-test-architect.md`, `agents/sdlc-api-contract.md` | The two R25 lines only. |
 | `PIPELINE.md` | New `### Commits` section; the Feature and Bug pipeline sections replaced; one Throughout line. (A2) Commits section, parallel bullet and bug-pipeline commits replaced. (A3) One line of the bug-pipeline commits. |
-| `README.md` | Guard bullet, two design-rule rows, debugger row, K1 removed, limits bullet; (A1) README_A1; (A3) guard bullet, limits bullet and README_A1 replaced. |
+| `README.md` | Guard bullet, two design-rule rows, debugger row, K1 removed, limits bullet; (A1) README_A1; (A3) guard bullet, limits bullet and README_A1 replaced; (G3) limits bullet corrected. |
 | `tests/test_hooks.py` | Rule-5 tests; two existing tests adjusted; `SDLC_AGENTS` gains sdlc-api-contract. (A2) `run()` uses `GIT_ENV`; five rows. (A3) four new rows, four changed. |
-| `tests/test_commit_ownership.py` (new) | Agent-file, PIPELINE.md and README checks; lookup and tidy integration tests; (A1) two rows; (A2) constants and phrases; (A3) `README_A1` and phrases. |
+| `tests/test_commit_ownership.py` (new) | Agent-file, PIPELINE.md and README checks; lookup and tidy integration tests; (A1) two rows; (A2) constants and phrases; (A3) `README_A1` and phrases; (G3) the Readme row's phrases. |
 
 ### Conventions to follow
 - Guard: rule regexes and sets are module-level constants (hooks/guard.py:23-25, :64-74). Deny reasons say what is
@@ -516,11 +532,14 @@ For example, agents/sdlc-implementer.md's Rules section then ends:
 ## When the spec is unclear
 ```
 
-(A3) README_A1 changes as R26 says. It still ends the limits bullet (see "README.md", A3).
+(A3) README_A1 changes as R26 says. (G3) It is followed only by the link to "Known issues" (see "README.md").
 
 ### PIPELINE.md (R9-R21, R28, R29)
 1. (A2) The section `### Commits`, after "### Test strategy" and before "### Feature pipeline", reads in full (it
-   replaces the A0/A1 text). The lookup command must stay on one line. A3 does not change it.
+   replaces the A0/A1 text). The lookup command must stay on one line. A3 does not change it. (G3) The doc writer added
+   one sentence after its first sentence, pointing to the README's limits: "The guard is a word match, not a shell
+   parser, and can be got around (see the README's "What it does not do yet"); the HEAD check below is the backstop."
+   No test pins that sentence.
 ```
 ### Commits
 The sdlc agents don't commit: the guard denies it to all of them except sdlc-api-contract, a one-off setup agent
@@ -691,19 +710,31 @@ outside the pipelines. You commit their work, in the main session.
 - Debugger row (README.md:68): "…verify, siblings, commit; stops after each step" becomes
   "…verify, siblings, hand-over; stops after each step".
 - Remove README.md:207-208 (the K1 bullet).
-- (A3) The limits bullet in "What it does not do yet" (the A2 bullet that starts "The rules that deny `git push` and
-  `git commit` match `git`") is replaced as a whole. It stays right after the rule-4 limits bullet, which is unchanged.
-  Its last sentence is README_A1 (R26):
+- (G3) The tagline (README.md:7-8) was reworded by the doc writer so it does not overclaim either. It now says that a
+  hook denies the usual ways of pushing, merging or opening a pull request, as a word match that can be got around,
+  and links to "What it does not do yet". No test pins its wording.
+- (A3, G3) The limits bullet in "What it does not do yet" stays right after the rule-4 limits bullet, which is
+  unchanged, and reads in full as below. It is the doc writer's text from the working tree at a3a47fd, with two fixes:
+  - the line break inside "Rule 2 reads the branch from" is closed;
+  - the last sentence links to this spec's "Known issues", instead of saying the spec has none.
+  README_A1 (R26) is its last sentence before that link. It replaces the A3 text, which claimed "Quoted values, git's
+  own options and line continuations do not help".
 ```
 - The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
   word built at run time, an alias (`git ci`) or a script that commits or pushes without naming it, and commands
-  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Quoted values,
-  git's own options and line continuations do not help, because only the word counts. Rule 2 reads the branch from
-  the folder the command runs in, not from a `-C` path. Staging and resetting are forbidden only in the agent
-  files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and stops if an
-  agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to get past the
-  guard, or reach its effect another way; Claude Code's permission classifier, where it is enabled, and the
-  orchestrator's HEAD check are the backstops.
+  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Also not caught,
+  because the word is not whole in the command text: a backslash-newline inside the word (`git com\` + newline +
+  `mit`, `git pu\` + newline + `sh`), `$'…'` or `$"…"` inside it (``git com$'m'it``) and brace expansion
+  (`git co{m,}mit`). Rule 1 does not catch `gh pr new` (an alias of `create`) or `gh api -X POST …/pulls`. Quotes
+  and backslashes that only wrap a whole word do not help, nor do git's own options, because only the word counts.
+  Over-blocking is the other side of this: a test command with `push` or `commit` as a word in a path or argument
+  (`go test ./internal/push/...`, `pytest tests/push/`) is denied, and so is a sdlc-api-contract commit message
+  that mentions pull (rule 4). Rule 2 reads the branch from the folder the command runs in, not from a `-C` path.
+  Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that HEAD
+  is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
+  rephrase, split or wrap a denied command to get past the guard, or reach its effect another way; Claude Code's
+  permission classifier, where it is enabled, and the orchestrator's HEAD check are the backstops. Details:
+  [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues".
 ```
 
 ### tests/test_hooks.py
@@ -921,8 +952,8 @@ Unit tests run guard.py as a subprocess or read files; integration tests use thr
 | **A2 changed:** `Pipeline.test_feature_pipeline_commit_points` (unchanged in A3: the feature section contains `` commit `spec: <feature-slug>` `` after `GATE 2`; `` then commit `tests: <feature-slug>` `` after `fail for the right reason`; `` commit `feat: <feature-slug>` ``; `with no file in both`; `every test-writer file in the tests role and no implementer file in the spec or tests role`; `` `git status --porcelain --untracked-files=all` prints nothing `` before `- sdlc-reviewer:`; `` a fixup of `feat: <feature-slug>` ``; `` commit `docs: <feature-slug>` `` before `GATE 3`; `` `git log --oneline <base>..HEAD` `` after `GATE 3`; `outside the repository`; `each fixup folds into its own stage`) | R10, R11, R13, R19, R21, R28, E3, E7, E9, E36 | unit | tests/test_commit_ownership.py |
 | **A2, A3 changed:** `Pipeline.test_bug_pipeline_commit_points` (the bug section contains `siblings, hand-over`, `` `tests: <slug>` once step 4 is done ``, `` `fix: <slug>` once step 6 is done ``, `(the code files from steps 4 to 6)`, `(the tests files changed so far)`, `` `<stem>-fix`, `<stem>-fix-2` ``, `` the tag `sdlc/<candidate>/raw` does not exist ``, `` no subject `<prefix>: <candidate>` ``, `A change to a file that is already in a commit is a fixup of that commit's role`, `If no step-4 file is a tests file, stop and show me`, `A spec file changed by the debugger: stop and show me`, `my go-ahead at a step gate`, `or from the step-8 hand-over`, (A3) `lists each file once, under the last step that changed it`, (A3) `the role still comes from the path`, `on a clean tree as in feature step 5`, `` test files of `tests: <slug>` ``, `the tidy as in feature step 8`; and not `siblings, commit`, not `` `*.md` and files under `docs/` ``, not `the step-5 files that are not documentation`, (A3) not `A file in both hand-over lists`) | R19, R20, R29, E20, E21, E31, E32, E33, E34, E38, E43 | unit | tests/test_commit_ownership.py |
 | `Pipeline.test_throughout_names_an_agent_commit` (the Throughout section contains `or an agent committed`) | R21, E6 | unit | tests/test_commit_ownership.py |
-| **A2, A3 changed:** `Readme.test_readme_describes_commit_ownership` (the "## Hooks and run log" section contains `every sdlc agent except sdlc-api-contract`, `git rebase`, `--show`, (A3) `These are strict word rules, not a shell parser` and (A3) `` `git stash push`, `git commit-graph` ``; "## Design rules" contains `The agents never commit`, `` `feat: <slug>` ``, `` `fix: <slug>` `` and `` `git commit --fixup` ``, and `a commit by any agent other than the one-off setup agent`; "## The agents" contains `siblings, hand-over` and not `siblings, commit`; the README does not contain `until the agents stop committing`; "## What it does not do yet" contains (A3) `` The rules for `push` and `commit` are word matches ``, (A3) `Quoted values, git's own options and line continuations do not help`, (A3) `` not from a `-C` path ``, (A3) `` an alias (`git ci`) ``, and does not contain `` `git --no-pager commit` ``, (A3) `` The rules that deny `git push` and `git commit` match `git` `` or (A3) `with quoted values`) | R22, R27, E42 | unit | tests/test_commit_ownership.py |
-| **A3 changed constant:** `Readme.test_readme_says_agents_do_not_work_around_a_denial` (`section(README.md, "## What it does not do yet")` contains `README_A1` (A3 text, with `or reach its effect another way`), and it comes after `stops if an agent committed anyway.`) | R26, E24 | unit | tests/test_commit_ownership.py |
+| **A2, A3, G3 changed:** `Readme.test_readme_describes_commit_ownership`. The "## Hooks and run log" section contains `every sdlc agent except sdlc-api-contract`, `git rebase`, `--show`, (A3) `These are strict word rules, not a shell parser` and (A3) `` `git stash push`, `git commit-graph` ``. "## Design rules" contains `The agents never commit`, `` `feat: <slug>` ``, `` `fix: <slug>` ``, `` `git commit --fixup` `` and `a commit by any agent other than the one-off setup agent`. "## The agents" contains `siblings, hand-over` and not `siblings, commit`. The README does not contain `until the agents stop committing`. "## What it does not do yet", whitespace collapsed, contains: `` The rules for `push` and `commit` are word matches ``, `` an alias (`git ci`) ``, (G3) `because the word is not whole in the command text`, (G3) `` `$'…'` or `$"…"` inside it ``, (G3) `brace expansion`, (G3) `` Rule 1 does not catch `gh pr new` ``, (G3) `Quotes and backslashes that only wrap a whole word do not help, nor do git's own options`, (G3) `Over-blocking is the other side of this`, (G3) `` `go test ./internal/push/...` ``, (G3) `commit message that mentions pull (rule 4)`, `` not from a `-C` path `` and (G3) `` [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues" ``. It does not contain (G3) `Quoted values, git's own options and line continuations do not help`, (G3) `it has no section titled`, `` `git --no-pager commit` ``, `` The rules that deny `git push` and `git commit` match `git` `` or `with quoted values` | R22, R27, E42 | unit | tests/test_commit_ownership.py |
+| **A3 changed constant, G3:** `Readme.test_readme_says_agents_do_not_work_around_a_denial` (`section(README.md, "## What it does not do yet")` contains `README_A1` (A3 text, with `or reach its effect another way`), and it comes after `stops if an agent committed anyway.`; (G3) and before `` [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues" ``) | R26, E24 | unit | tests/test_commit_ownership.py |
 | `Lookup.test_documented_lookup_finds_exactly_the_stage_commit` (a `TidyRepo` with `spec: x`, `tests: x`, and `feat: x-more` whose body is `tests: x`. The PIPELINE.md command for `tests: x` prints exactly the `tests: x` hash. After a `--fixup` of it, still only that hash. For `docs: x`, nothing. After a second commit with the subject `tests: x`, two hashes) | R14, E4, E31 | integration | tests/test_commit_ownership.py |
 | `FixedSubjects.test_tidy_folds_fixups_of_the_feature_subjects` (a `TidyRepo` with `spec: x` (docs/specs/x.md), `tests: x` (tests/test_x.py), `feat: x` (x.py), `docs: x` (README.md), then a fixup of each of the first three, touching only that commit's file. `sdlc-tidy x`: exit 0, stdout has `7 commits → 4`, `git log --format=%s main..HEAD --` is `docs: x`, `feat: x`, `tests: x`, `spec: x`, and HEAD's tree equals the tree of `refs/tags/sdlc/x/raw`) | R24, R9 | integration | tests/test_commit_ownership.py |
 | `FixedSubjects.test_tidy_folds_fixups_of_the_bug_subjects` (`tests: bug-1` (tests/test_bug.py), `fix: bug-1` (app.py), `docs: bug-1` (README.md), a fixup of `tests:` and one of `fix:`. `sdlc-tidy bug-1`: exit 0, `5 commits → 3`, subjects `docs: bug-1`, `fix: bug-1`, `tests: bug-1`) | R24, R20 | integration | tests/test_commit_ownership.py |
@@ -1069,6 +1100,17 @@ IC4. README.md: the guard bullet and the limits bullet (Design, "README.md", A3)
      `python3 -m unittest tests.test_commit_ownership.Readme tests.test_tidy.Docs -v` passes.
 IC5. Full run: `python3 -m unittest discover -s tests -v` passes (124 tests).
 
+### Gate-3 steps (G3, README limits text)
+GC1. Test writer, tests/test_commit_ownership.py:
+     - `Readme.test_readme_describes_commit_ownership` gets the phrases marked (G3) in its row, added and removed;
+     - `Readme.test_readme_says_agents_do_not_work_around_a_denial` gets the "before the Known-issues link" check.
+     Verify: on the working-tree README, both pass once GC2 is done. Against a3a47fd's committed README, the first
+     fails on a G3 phrase.
+GC2. Doc writer or implementer, README.md: the limits bullet reads exactly as in Design, "README.md" (G3). The doc
+     writer's working-tree text needs two fixes: the closed line break, and the last sentence. Verify:
+     `python3 -m unittest tests.test_commit_ownership.Readme tests.test_tidy.Docs -v` passes, then
+     `python3 -m unittest discover -s tests -v` passes (124 tests).
+
 ## Acceptance criteria
 - `python3 -m unittest discover -s tests -v` (Python 3.10, git 2.34.1 locally) → all tests pass, including
   tests/test_commit_ownership.py; no test needs network access. (A1) 115 tests after Amendment 1; (A2) 120 after
@@ -1082,6 +1124,7 @@ IC5. Full run: `python3 -m unittest discover -s tests -v` passes (124 tests).
   → exactly two added lines per file (the two R25 lines, A2 text) and no removed line.
 - `grep -n "siblings, commit" README.md PIPELINE.md agents/sdlc-debugger.md` → nothing.
 - (A3) `grep -n -e GIT_PREFIX -e GIT_OPTION -e GIT_PULL -e PUSH_OR_PR hooks/guard.py` → nothing.
+- (G3) `grep -c "it has no section titled" README.md` → `0`.
 
 ## Assumptions
 - **The stage commit is found by an exact subject match (awk), not `git log --grep`.** The brief suggested `--grep`.
@@ -1162,8 +1205,8 @@ IC5. Full run: `python3 -m unittest discover -s tests -v` passes (124 tests).
   denied it. The brief said rule 2 is "only relevant for sdlc-api-contract now". Keeping it for every agent changes no
   reason and keeps the "work happens on a feature branch" message.
 - **(A3, new) The gh rule is word order, not adjacency:** the word `gh`, later `pr`, later `create` or `merge`.
-  This catches `gh -R o/r pr create` and `gh pr  merge`. It still misses `gh api …/pulls` and `gh repo sync`, which
-  are listed with the limits as "scripts and other commands" (README).
+  This catches `gh -R o/r pr create` and `gh pr  merge`. It still misses `gh pr new` and `gh api -X POST …/pulls`
+  (Known issues K5), which the README limits bullet lists (G3).
 - **(A3, new, a changed non-goal) Rule 4's trigger becomes linear.** The timing row needs it: on the 5000-option
   command, the old `GIT_PULL` search alone took 1.54 s, because every `--git-dir` holds the word `git` and `.*`
   scans the rest each time. A long enough command would pass the hook timeout and fail open. `git_then_pull` denies
@@ -1177,10 +1220,17 @@ IC5. Full run: `python3 -m unittest discover -s tests -v` passes (124 tests).
   again in step 6 is normal.
 - **(A3, decided) README_A1 now says "or reach its effect another way"**, to match the first R25 line (the reviewer's
   drift note).
-- **(A3, new) The README describes the push and commit rules as word rules with the same limits as rule 4.** The
-  limits are words built at run time, aliases, scripts, and commands that make commits under another name. Quoted
-  values, options, continuations and `$(…)` are no longer gaps. Rule 2's branch coming from the folder, not `-C`, is
-  documented as a known limit and not fixed.
+- **(A3, G3 corrected) The README describes the push and commit rules as word rules with the same limits as rule 4.**
+  - Not caught: words built at run time, aliases, scripts, commands that make commits under another name, and
+    (G3) splitting the word itself with a backslash-newline, `$'…'`/`$"…"` or braces (K2-K4).
+  - Covered: quotes and backslashes that wrap a whole word, git's own options, a continuation between words, and
+    `$(…)` values.
+  - A3's text claimed that quoted values, options and line continuations "do not help" in general. That overclaimed,
+    and G3 removes it.
+  - Rule 2's branch coming from the folder, not `-C`, is documented as a known limit and not fixed.
+- **(G3, new) The README limits bullet is the doc writer's working-tree wording, with two fixes:** a closed line
+  break, and a last sentence that links to "Known issues". README_A1 is no longer the bullet's very last sentence:
+  the link follows it. R26 and the README_A1 test row say so.
 - **(A3, new) How the A3 guard code was checked.** The spec writer built it from hooks/guard.py at e3998b0 by the five
   edits in Design, in a scratch folder, with the script in a file written with the Write tool.
   - It ran 661 agent × command cases through the A3 guard as a hook subprocess, in throwaway repos on feature/x and
@@ -1241,8 +1291,8 @@ planned home.
 - **K6.** Test runs whose paths or arguments contain the words are over-blocked, for example
   `go test ./internal/push/...` and `pytest tests/push/`. Fix idea: match `push` and `commit` only after a `git` or
   `gh` word, keeping the quote strip. → follow-up branch.
-- **K7.** sdlc-api-contract's commit messages that mention pull are denied by rule 4, and the README no longer says so.
-  → follow-up branch.
+- **K7 (G3).** sdlc-api-contract's commit messages that mention pull are denied by rule 4. The README limits bullet
+  documents this as over-blocking. → follow-up branch.
 - **K8.** Role order: `docs/testing/test-strategy.md` matches the default `testing/` test path before the `docs/`
   rule, so it counts as tests, not docs. Fix: check `docs/` before the test paths, or exclude `docs/` from the
   default test paths. → follow-up branch.
