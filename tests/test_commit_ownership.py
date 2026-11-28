@@ -58,6 +58,8 @@ GUARD_RULE_SECTION = {
 README_A1 = ("Every agent is also told not to rephrase, split or wrap a denied command to get past the guard, "
              "or reach its effect another way; Claude Code's permission classifier, where it is enabled, and the "
              "orchestrator's HEAD check are the backstops.")  # A3 text (R26)
+# G3 (R22, R26): the README limits bullet ends with this link to the spec's "Known issues".
+KNOWN_ISSUES_LINK = '[docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues"'
 
 
 def read(name):
@@ -265,7 +267,7 @@ class Pipeline(unittest.TestCase):
 
 
 class Readme(unittest.TestCase):
-    def test_readme_describes_commit_ownership(self):  # Covers: R22, R27, E42 (A2, A3)
+    def test_readme_describes_commit_ownership(self):  # Covers: R22, R27, E42 (A2, A3, G3)
         text = read("README.md")
         hooks = section(text, "## Hooks and run log")
         for phrase in ("every sdlc agent except sdlc-api-contract", "git rebase", "--show",
@@ -282,22 +284,35 @@ class Readme(unittest.TestCase):
         self.assertNotIn("until the agents stop committing", text)  # K1 removed
         limits = section(text, "## What it does not do yet")
         for phrase in ("The rules for `push` and `commit` are word matches",  # A3
-                       "Quoted values, git's own options and line continuations do not help",  # A3
+                       "an alias (`git ci`)",  # A3
+                       "because the word is not whole in the command text",  # G3
+                       "`$'…'` or `$\"…\"` inside it",  # G3
+                       "brace expansion",  # G3
+                       "Rule 1 does not catch `gh pr new`",  # G3
+                       "Quotes and backslashes that only wrap a whole word do not help, nor do git's own options",  # G3
+                       "Over-blocking is the other side of this",  # G3
+                       "`go test ./internal/push/...`",  # G3
+                       "commit message that mentions pull (rule 4)",  # G3
                        "not from a `-C` path",  # A3, E42
-                       "an alias (`git ci`)"):  # A3
+                       KNOWN_ISSUES_LINK):  # G3
             self.assertIn(phrase, limits)
-        for gone in ("`git --no-pager commit`",  # A2: now caught, so no longer a limit
+        for gone in ("Quoted values, git's own options and line continuations do not help",  # G3: false, see K2, K3
+                     "it has no section titled",  # G3
+                     "`git --no-pager commit`",  # A2: now caught, so no longer a limit
                      "The rules that deny `git push` and `git commit` match `git`",  # A3: the A2 bullet is replaced
                      "with quoted values"):  # A3
             self.assertNotIn(gone, limits)
 
-    def test_readme_says_agents_do_not_work_around_a_denial(self):  # Covers: R26, E24 (A1, A3 text)
+    def test_readme_says_agents_do_not_work_around_a_denial(self):  # Covers: R26, E24 (A1, A3 text, G3)
         limits = section(read("README.md"), "## What it does not do yet")
         self.assertIn(README_A1, limits)
         anchor = "stops if an agent committed anyway."
         self.assertIn(anchor, limits)
         self.assertGreater(limits.index(README_A1), limits.index(anchor),
                            f"README_A1 must come after {anchor!r}")
+        self.assertIn(KNOWN_ISSUES_LINK, limits)  # G3
+        self.assertLess(limits.index(README_A1), limits.index(KNOWN_ISSUES_LINK),
+                        "README_A1 must come before the Known-issues link")
 
 
 def run_lookup(repo, subject):
