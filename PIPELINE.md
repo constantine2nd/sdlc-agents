@@ -25,7 +25,8 @@ new coverage via sdlc-test-writer, known bugs via the bug pipeline.
 
 ### Commits
 The sdlc agents don't commit: the guard denies it to all of them except sdlc-api-contract, a one-off setup agent
-outside the pipelines. You commit their work, in the main session.
+outside the pipelines. The guard is a word match, not a shell parser, and can be got around (see the README's
+"What it does not do yet"); the HEAD check below is the backstop. You commit their work, in the main session.
 - **One commit per stage, with a fixed subject and no body.** Feature pipeline: `spec: <slug>` (spec writer),
   `tests: <slug>` (test writer), `feat: <slug>` (implementer), `docs: <slug>` (doc writer). Bug pipeline:
   `tests: <slug>` (the regression test), `fix: <slug>` (the fix), `docs: <slug>` (documentation files), and

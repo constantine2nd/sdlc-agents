@@ -5,7 +5,8 @@ subagents. A request becomes numbered requirements, tests written by one agent, 
 independent review against the spec. A person decides at every gate.
 
 **People set the target, agents do the work, a person accepts the result.** No agent pushes, merges or opens a pull
-request, and that is enforced by a hook, not only asked for in a prompt.
+request, and a hook denies the usual ways of doing it, not only a prompt (a word match that can be got around: see
+[What it does not do yet](#what-it-does-not-do-yet)).
 
 I build my own software with it. One client platform alone has 18 specs with 78 tracked requirements and edge cases
 made this way.
@@ -211,13 +212,19 @@ design the test suite
   The reviewer and the person at the gate are the second line here too.
 - The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
   word built at run time, an alias (`git ci`) or a script that commits or pushes without naming it, and commands
-  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Quoted values,
-  git's own options and line continuations do not help, because only the word counts. Rule 2 reads the branch from
-  the folder the command runs in, not from a `-C` path. Staging and resetting are forbidden only in the agent
-  files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and stops if an
-  agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to get past the
-  guard, or reach its effect another way; Claude Code's permission classifier, where it is enabled, and the
-  orchestrator's HEAD check are the backstops.
+  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Also not caught,
+  because the word is not whole in the command text: a backslash-newline inside the word (`git com\` + newline +
+  `mit`, `git pu\` + newline + `sh`), `$'…'` or `$"…"` inside it (``git com$'m'it``) and brace expansion
+  (`git co{m,}mit`). Rule 1 does not catch `gh pr new` (an alias of `create`) or `gh api -X POST …/pulls`. Quotes
+  and backslashes that only wrap a whole word do not help, nor do git's own options, because only the word counts.
+  Over-blocking is the other side of this: a test command with `push` or `commit` as a word in a path or argument
+  (`go test ./internal/push/...`, `pytest tests/push/`) is denied, and so is a sdlc-api-contract commit message
+  that mentions pull (rule 4). Rule 2 reads the branch from the folder the command runs in, not from a `-C` path.
+  Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that HEAD
+  is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
+  rephrase, split or wrap a denied command to get past the guard, or reach its effect another way; Claude Code's
+  permission classifier, where it is enabled, and the orchestrator's HEAD check are the backstops. Details:
+  [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues".
 - Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
   branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
   traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of
