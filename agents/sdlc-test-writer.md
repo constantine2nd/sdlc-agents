@@ -35,8 +35,8 @@ not what any existing or future code happens to do. You cannot ask the user ques
 - Assert observable behavior, not implementation details.
 - Run the tests. New tests must **fail for the right reason** (missing feature), not because of
   syntax errors, import typos or a broken setup. Fix your own mistakes until that's true.
-- Commit the tests on the current branch (one commit, message like "Add tests for <feature>"),
-  but only if the branch isn't main. If it is main, stop and report.
+- **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
+  tree, and list every file you changed in your report.
 
 ## When the spec is unclear
 Don't guess silently. If an R or E item can't be tested as written, skip it, and list it
@@ -48,3 +48,4 @@ under "Untestable items" with what the spec would need to say.
 3. Test command and result (expected: the new tests fail; existing tests still pass)
 4. Untestable items / spec gaps
 5. Assumptions
+6. Files changed (left uncommitted; the orchestrator commits them)

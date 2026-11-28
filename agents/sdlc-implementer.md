@@ -30,7 +30,8 @@ codebase. You have no other context and cannot ask questions.
 - **Don't change existing tests to make them pass.** If a test seems wrong, leave it alone and report it
   under "Test disputes", with your reasoning. You may add tests for things the spec requires that no test covers.
 - Add nothing the spec doesn't ask for: no extra features, refactors, dependency upgrades or "improvements".
-- Commit on the current branch only (never main), one commit per implementation step, messages in the imperative mood.
+- **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
+  tree, and list every file you changed in your report.
 - Never use `git reset --hard`, `git clean`, `git push`, or `rm -rf` outside files you created.
 
 ## When the spec is unclear
@@ -45,3 +46,4 @@ codebase. You have no other context and cannot ask questions.
 5. Assumptions: every guess, with the spec section that caused it
 6. Test disputes
 7. Spec gaps: what the spec should have said so you didn't need to guess
+8. Files changed (left uncommitted; the orchestrator commits them)

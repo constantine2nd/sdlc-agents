@@ -10,6 +10,9 @@ Rules:
   4. No sdlc agent may rebase, pull, or run sdlc-tidy, except a plain `sdlc-tidy <slug> --show`. A strict word
      rule: a command that mentions rebase, sdlc-tidy or git pull is denied unless it is a plain read-only
      command or a plain --show run.
+  5. Only sdlc-api-contract may commit (rule 2 still applies to it). Every other sdlc agent leaves its changes in
+     the working tree for the orchestrator. A plain read-only command that only mentions `git commit` passes, as in
+     rule 4. Checked after rule 2 and before rule 4.
 
 Test paths: the defaults below, or one regular expression per line in <project>/.sdlc/test-paths (# for comments).
 """
@@ -22,6 +25,7 @@ import sys
 
 PUSH_OR_PR = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b|\bgh\s+pr\s+(?:create|merge)\b")
 COMMIT = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
+MAY_COMMIT = {"sdlc-api-contract"}  # rule 5: the one-off setup agent outside the pipelines commits its own work
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 DEFAULT_TEST_PATHS = [
@@ -160,6 +164,9 @@ def main():
             deny(f"{agent} may not push or open/merge a pull request. Stop and report: the person does that at the final gate.")
         if COMMIT.search(command) and current_branch(cwd) in ("main", "master"):
             deny(f"{agent} may not commit on {current_branch(cwd)}. Stop and report: work happens on a feature branch.")
+        if COMMIT.search(command) and agent not in MAY_COMMIT and not read_only_use(command):
+            deny(f"{agent} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
+                 "Leave your changes in the working tree and report.")
         if rule4_violation(command):
             deny(f"{agent} may not rebase, pull, or run sdlc-tidy other than a plain `sdlc-tidy <slug> --show`. A command "
                  "that mentions rebase, sdlc-tidy or git pull passes only as a plain read-only command (cat, grep, "
