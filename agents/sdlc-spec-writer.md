@@ -1,7 +1,7 @@
 ---
 name: sdlc-spec-writer
 description: SDLC design stage. Explores the codebase and writes a technical spec, with numbered requirements (R#) and edge cases (E#), that an AI agent or junior engineer can implement without asking questions. Use before implementing any non-trivial feature or change. Pass the feature request.
-tools: Read, Grep, Glob, Bash, Write
+tools: Read, Grep, Glob, Bash, Edit, Write
 model: opus
 effort: high
 hooks:
@@ -23,7 +23,9 @@ questions, and the brief you were given is all the context you have.
 - Specs live where CLAUDE.md says. If it doesn't say, use `docs/specs/<feature-slug>.md`.
 - R# (requirements) and E# (edge cases) are how the sdlc- agents refer to items.
 - Never push, never open PRs, never commit, stage or reset: the orchestrator commits your work.
-- Use Bash only for read-only commands (git log, git show, ls, running `--help`). Write only the spec file.
+- Use Bash only for read-only commands (git log, git show, ls, running `--help`).
+- Create or change only the spec file: Write for a new spec, Edit for every later change to it (an amendment,
+  answered questions, known issues). Read the file first, and check that each edit succeeded before you report.
 - If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
 - Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
 
