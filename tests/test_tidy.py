@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIDY = os.path.join(ROOT, "bin", "sdlc-tidy")
@@ -897,7 +898,7 @@ class Plan(TidyCase):
                     self.assertNothingToTidy(repo.tidy(*args), repo)
                     self.assertEqual(repo.snapshot(), before)
 
-    def test_docs_outside_specs_is_code_docs_by_default(self):  # Covers: R7, E16 (followups-guard-tidy)
+    def test_docs_outside_specs_is_code_docs_by_default(self):  # Covers: R7, E16 (followups-guard-tidy; A3: changed)
         with self.subTest("docs/testing/ and code"), TidyRepo() as repo:
             c = standard(repo, fixups=False)
             repo.fixup(c["C"], {"docs/testing/test-strategy.md": "strategy\n", "x.py": "impl v2\n"})
@@ -910,6 +911,12 @@ class Plan(TidyCase):
             before = repo.before()
             lines = self.assertRefused(repo.tidy("x"), "touches more than one role", repo, before)
             self.assertEqual(lines[1:], ["  tests: tests/test_x.py", "  code/docs: docs/testing/test-strategy.md"])
+        with self.subTest("a real test under docs/ and code (A3)"), TidyRepo() as repo:  # only .md files are exempt
+            c = standard(repo, fixups=False)
+            repo.fixup(c["C"], {"docs/tests/test_a.py": "test\n", "x.py": "impl v2\n"})
+            before = repo.before()
+            lines = self.assertRefused(repo.tidy("x"), "touches more than one role", repo, before)
+            self.assertEqual(lines[1:], ["  tests: docs/tests/test_a.py", "  code/docs: x.py"])
 
 
 class Tidy(TidyCase):
@@ -1410,6 +1417,54 @@ class Summary(TidyCase):
             self.assertEqual(notes(lines), [tracks.format("origin", "other")])
             self.assertNotIn(raw_note, lines)
 
+    def test_plain_push_without_tracking_refs_notes_the_lease(self):  # Covers: R17, R18, E37 (followups-guard-tidy A3)
+        n6 = ("  note: up may still have the raw history; if the push above is refused, use git push "
+              "--force-with-lease=refs/heads/feature/x:{} up refs/heads/feature/x:refs/heads/feature/x")
+        plain = "  push (yours):  git push up refs/heads/feature/x:refs/heads/feature/x"
+        notes = lambda lines: [l for l in lines if l.startswith("  note:")]
+
+        def up_remote(repo, standard_refspec):
+            b = os.path.join(repo.tmp, "b.git")
+            subprocess.run(["git", "init", "-q", "--bare", b], env=ENV, check=True, capture_output=True)
+            repo.git("remote", "add", "up", b)
+            if not standard_refspec:  # no refs/remotes/up/* can ever exist
+                repo.git("config", "--unset-all", "remote.up.fetch")
+                repo.git("config", "remote.up.fetch", "+refs/heads/*:refs/other/up/*")
+            repo.git("config", "branch.feature/x.pushRemote", "up")
+
+        with self.subTest("a fetch refspec that makes no remote-tracking refs"), TidyRepo() as repo:
+            standard(repo)
+            up_remote(repo, standard_refspec=False)
+            lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+            note = n6.format(repo.sha("refs/tags/" + TAG))
+            self.assertEqual(lines[lines.index(plain) + 1], note)
+            self.assertEqual(notes(lines), [note])
+            out = repo.tidy("x", "--show")  # the after-view shows the same note
+            self.assertEqual(out.returncode, 0, out.stderr)
+            after = out.stdout.splitlines()
+            self.assertEqual(after[after.index(plain) + 1], note)
+            self.assertEqual(notes(after), [note])
+        with self.subTest("the standard refspec, no tracking ref yet"), TidyRepo() as repo:
+            standard(repo)
+            up_remote(repo, standard_refspec=True)
+            lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+            self.assertIn(plain, lines)
+            self.assertEqual(notes(lines), [])
+        with self.subTest("no remote configured"), TidyRepo() as repo:
+            standard(repo)
+            lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+            self.assertIn("  push (yours):  git push origin refs/heads/feature/x:refs/heads/feature/x", lines)
+            self.assertEqual(notes(lines), [])
+        with self.subTest("a remote-tracking ref present"), TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            up_remote(repo, standard_refspec=False)
+            repo.git("update-ref", "refs/remotes/up/feature/x", "HEAD")
+            lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+            self.assertIn(f"  push (yours):  git push --force-with-lease=refs/heads/feature/x:{raw} up "
+                          "refs/heads/feature/x:refs/heads/feature/x", lines)
+            self.assertEqual(notes(lines), ["  note: up/feature/x still has the raw history; the push above replaces it"])
+
     def test_printed_commands_are_shell_quoted(self):  # Covers: R17, E22 (followups-guard-tidy)
         slug, branch, remote = "a$b", "feature/a;b", "my fork"
         tag = f"sdlc/{slug}/raw"
@@ -1464,7 +1519,8 @@ class Summary(TidyCase):
                           lines)
             self.assertIn(f"  keep it:       git push {q(remote)} {q(f'refs/tags/{tag}')}", lines)
 
-    # Covers: R19, E25 (followups-guard-tidy; A1: a case added; A2: a relative value is made absolute)
+    # Covers: R19, E25 (followups-guard-tidy; A1: a case added; A2: a relative value is made absolute; A3: the guard
+    # check runs with the same CLAUDE_CONFIG_DIR, HOME and current folder)
     def test_printed_path_follows_claude_config_dir(self):
         cases = ((None, "~/.claude/bin/sdlc-tidy"), ("", "~/.claude/bin/sdlc-tidy"),
                  ("/home/u/.config/claude", "/home/u/.config/claude/bin/sdlc-tidy"), ("/x/", "/x/bin/sdlc-tidy"),
@@ -1475,10 +1531,10 @@ class Summary(TidyCase):
             with self.subTest(CLAUDE_CONFIG_DIR=value), TidyRepo() as repo:
                 standard(repo)
                 env = {} if value is None else {"CLAUDE_CONFIG_DIR": value}
+                home = os.path.join(repo.tmp, "home")
                 if value == "cfg":
                     printed = q(os.path.join(repo.dir, "cfg", "bin", "sdlc-tidy"))
                 if value == "~/cfg":
-                    home = os.path.join(repo.tmp, "home")
                     env["HOME"] = home
                     printed = q(os.path.join(home, "cfg", "bin", "sdlc-tidy"))
                 out = repo.tidy("x", "--show", env=env)
@@ -1488,7 +1544,17 @@ class Summary(TidyCase):
                 see_again = f"                 {printed} x --show"
                 self.assertIn(see_again, out.stdout.splitlines())
                 if "'" not in printed:  # a path made of the guard's --show characters passes its show_run
-                    self.assertTrue(guard_show_run(see_again.strip()), see_again.strip())
+                    # A3 (R19): with the guard's environment and current folder the same as sdlc-tidy's
+                    with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": value or "", "HOME": home}):
+                        if not value:
+                            del os.environ["CLAUDE_CONFIG_DIR"]
+                        cwd = os.getcwd()
+                        os.chdir(repo.dir)
+                        try:
+                            accepted = guard_show_run(see_again.strip())
+                        finally:
+                            os.chdir(cwd)
+                    self.assertTrue(accepted, see_again.strip())
 
     def test_branch_named_like_a_path(self):  # Covers: R28, R18, R19, E30
         with TidyRepo() as repo:
@@ -1862,7 +1928,7 @@ class RemoteCheck(TidyCase):
             self.assertTrue(wait_gone(pid), "the hanging server's process group was not killed")
             self.assertMoved(repo, raw, out)
 
-    def test_the_check_asks_the_push_url(self):  # Covers: R15, R18, E32 (A1; A2: changed)
+    def test_the_check_asks_the_push_url(self):  # Covers: R15, R18, E32 (A1; A2, A3: changed)
         def two_urls(repo, tag_in):
             """origin fetches from bare repo A and pushes to bare repo B; the raw commit's tag goes into `tag_in`."""
             a = bare_remote(repo)
@@ -1900,8 +1966,14 @@ class RemoteCheck(TidyCase):
             lines = out.stdout.splitlines()
             self.assertIn(CHECKING.format(b, TAG), out.stderr.splitlines())
             self.assertFalse([l for l in lines if l.startswith("  raw tag:")], lines)  # B was asked: it has the tag
-            self.assertEqual(lines[-1], f"  push (yours):  git push {q(b)} refs/heads/feature/x:refs/heads/feature/x")
-            self.assertFalse([l for l in lines if l.startswith("  note:")], lines)
+            tag_sha = repo.sha("refs/tags/" + TAG)
+            # A3 (N6): no remote-tracking ref can exist for a path, so the note gives the lease to use
+            self.assertEqual(lines[-2:], [
+                f"  push (yours):  git push {q(b)} refs/heads/feature/x:refs/heads/feature/x",
+                f"  note: {b} may still have the raw history; if the push above is refused, use git push "
+                f"{q(f'--force-with-lease=refs/heads/feature/x:{tag_sha}')} {q(b)} "
+                "refs/heads/feature/x:refs/heads/feature/x"])
+            self.assertEqual([l for l in lines if l.startswith("  note:")], lines[-1:])  # no N5, no raw-history note
             self.assertMoved(repo, raw, out)
         probe_and_garbage = "touch {}; printf 'zzzz\\033[31mhostile\\n'"
         with self.subTest("an scp-like push remote"), TidyRepo() as repo:

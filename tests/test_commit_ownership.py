@@ -220,7 +220,8 @@ class Pipeline(unittest.TestCase):
                 "no tag is in the way of `sdlc/<slug>/raw`",
                 "If it prints `refs/tags/sdlc`, stop and show me",
                 "`.sdlc/test-paths` (used as written)",
-                "never a path under the top-level `docs/` folder other than `docs/specs/`",
+                # followups-guard-tidy A3 (R7): only Markdown under the top-level docs/ is exempt
+                "never a Markdown (`.md`) file under the top-level `docs/` folder other than `docs/specs/`",
         ):
             self.assertIn(phrase, commits)
         for gone in ("letters, digits, `.`, `_` and `-`, stop and ask me for one",  # A2: replaced
@@ -283,7 +284,7 @@ class Pipeline(unittest.TestCase):
 
 
 class Readme(unittest.TestCase):
-    # Covers: R22, R27, E42 (A2, A3, G3); followups-guard-tidy R12 (A1, A2: changed)
+    # Covers: R22, R27, E42 (A2, A3, G3); followups-guard-tidy R12 (A1, A2, A3: changed)
     def test_readme_describes_commit_ownership(self):
         text = read("README.md")
         hooks = section(text, "## Hooks and run log")
@@ -297,7 +298,10 @@ class Readme(unittest.TestCase):
                        # followups-guard-tidy A1 (R2)
                        "They read the command twice",
                        # followups-guard-tidy A2 (R3: K6 stays)
-                       "a test run whose path or argument holds the word `push` or `commit`"):
+                       "a test run whose path or argument holds the word `push` or `commit`",
+                       # followups-guard-tidy A3 (R4, R7)
+                       "plain `--show` run of the installed script",
+                       "never match a Markdown (`.md`) file under the top-level `docs/` folder"):
             self.assertIn(phrase, hooks)
         for gone in ("A test command such as `pytest tests/push/` passes",  # followups-guard-tidy A2: K6 reverted
                      "a word that may run git"):  # followups-guard-tidy A2: no git/gh condition any more
@@ -333,7 +337,10 @@ class Readme(unittest.TestCase):
                        # followups-guard-tidy A2 (R3: the bare word, K6 stays)
                        "is denied, whether or not it runs git",
                        "`pre-commit run`",
-                       "`go test ./internal/push/...`"):
+                       "`go test ./internal/push/...`",
+                       # followups-guard-tidy A3 (R2 comment gap, R4)
+                       "Still missed: a word split by a real continuation right after such a comment",
+                       "The `--show` exception accepts only `sdlc-tidy`, `~/.claude/bin/sdlc-tidy`"):
             self.assertIn(phrase, limits)
         for gone in ("Quoted values, git's own options and line continuations do not help",  # G3: false, see K2, K3
                      "it has no section titled",  # G3
@@ -342,16 +349,19 @@ class Readme(unittest.TestCase):
                      "with quoted values",  # A3
                      "Rule 1 does not catch `gh pr new`",  # followups-guard-tidy R12: now caught
                      "(or any `$` or backtick), so `docker push`",  # followups-guard-tidy A1: more signs now
-                     "count only when the command also has"):  # followups-guard-tidy A2: the bare word again
+                     "count only when the command also has",  # followups-guard-tidy A2: the bare word again
+                     "so a backslash that ends a comment cannot hide the next line",  # followups-guard-tidy A3: overclaim
+                     "(the `--show` exception trusts the name)"):  # followups-guard-tidy A3: exact paths now
             self.assertNotIn(gone, limits)
         self.assertNotIn("Known issues in `sdlc-tidy`", text)  # followups-guard-tidy R12: the bullet is removed
 
-    def test_readme_lists_the_remaining_limits(self):  # Covers: R12 (followups-guard-tidy A1)
+    def test_readme_lists_the_remaining_limits(self):  # Covers: R12 (followups-guard-tidy A1; A3: changed)
         limits = section(read("README.md"), "## What it does not do yet")
         for phrase in ("rule 3 covers only the edit tools, not writes through Bash",
                        "`.sdlc/test-paths` itself is not a test path",
                        "a graphical helper may still show a dialog during the check",
-                       "does not pass the guard's `--show` exception"):
+                       "does not pass the guard's `--show` exception",
+                       "without resolving symlinks"):  # A3
             self.assertIn(phrase, limits)
 
     def test_readme_says_agents_do_not_work_around_a_denial(self):  # Covers: R26, E24 (A1, A3 text, G3)

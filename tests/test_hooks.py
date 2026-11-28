@@ -53,7 +53,9 @@ PUSH_REASON = "{} may not push or open/merge a pull request. Stop and report: th
 GOVERNED = ("sdlc-analyst", "sdlc-spec-writer", "sdlc-test-writer", "sdlc-implementer", "sdlc-reviewer",
             "sdlc-doc-writer", "sdlc-debugger", "sdlc-test-architect", "sdlc-other", "sdlc-api-contract-x")
 # commit-ownership R23: no global identity, no global or system git config, nothing from the caller's GIT_* variables.
-GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+# followups-guard-tidy A3 (R23): no CLAUDE_CONFIG_DIR either, since the guard's --show exception reads it; rows that need
+# HOME or CLAUDE_CONFIG_DIR pass them in env=.
+GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "CLAUDE_CONFIG_DIR"}
 GIT_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 # Every sdlc agent: the governed ones and sdlc-api-contract.
 ALL_SDLC = GOVERNED + ("sdlc-api-contract",)
@@ -65,6 +67,10 @@ RULE3_REASON = ("sdlc-implementer may not change {}: tests and the spec are writ
                 "spec looks wrong, leave it and report it as a test dispute or spec gap.")
 BAD_PATHS_REASON = ("sdlc-implementer may not edit any file: {}. The guard cannot tell test files from code until it "
                     "is fixed. Stop and report.")
+# followups-guard-tidy R7, E15 (A3): only Markdown files under the top-level docs/ (other than docs/specs/) are exempt.
+DOCS_NOT_TEST_PATHS = ("docs/testing/test-strategy.md", "docs/testing/s.md", "docs/usage.md")
+DOCS_TEST_PATHS = ("docs/tests/test_a.py", "docs/tests/test_x.py", "docs/a.test.js", "docs/src/test/A.java",
+                   "docs/FooTest.java", "docs/specs/x.md", "tests/test_x.py", "sub/docs/testing/x.md", "testing/x.md")
 # followups-guard-tidy R10: the end of the guard-error reason.
 GUARD_ERROR_TAIL = "): {}'s call is denied because the guard could not check it. Stop and report."
 
@@ -174,9 +180,11 @@ class GuardFunctions(unittest.TestCase):
             self.guard.test_patterns(project)
         return str(caught.exception)
 
-    def test_test_patterns_raises_bad_test_paths(self):  # Covers: R8, E13 (A1: one BOM case added)
+    def test_test_patterns_raises_bad_test_paths(self):  # Covers: R8, E13, E36 (A1: a BOM case; A3: a CR case)
         self.assertTrue(issubclass(self.guard.BadTestPaths, Exception))
         cases = [
+            ("CR-only line endings count lines (A3)", lambda p: write_test_paths(p, b"^a/\r\xff\r"),
+             ".sdlc/test-paths line 2 is not valid UTF-8"),
             ("invalid regex on line 3", lambda p: write_test_paths(p, b"# c\n^checks/\n(\n"),
              f".sdlc/test-paths line 3 is not a valid regular expression ({regex_error('(')})"),
             ("not UTF-8 on line 2", lambda p: write_test_paths(p, b"^a/\n\xff\n"),
@@ -237,16 +245,15 @@ class GuardFunctions(unittest.TestCase):
             self.assertTrue(matches(patterns, "checks/a.js"))
             self.assertFalse(matches(patterns, "tests/test_x.py"))
 
-    def test_default_test_paths_skip_docs_other_than_specs(self):  # Covers: R7, E15
+    def test_default_test_paths_skip_docs_other_than_specs(self):  # Covers: R7, E15 (A3: changed)
         g = self.guard
         self.assertEqual(len(g.DEFAULT_TEST_PATHS), 5)
         with tempfile.TemporaryDirectory() as project:
             patterns = g.test_patterns(project)  # no .sdlc/test-paths
-            for path in ("docs/testing/test-strategy.md", "docs/tests/test_x.py", "docs/usage.md", "docs/a.test.js",
-                         "docs/src/test/A.java", "docs/FooTest.java"):
+            # A3: only Markdown files under the top-level docs/ (other than docs/specs/) are exempt
+            for path in DOCS_NOT_TEST_PATHS:
                 self.assertFalse(any(p.search(path) for p in patterns), path)
-            for path in ("docs/specs/x.md", "tests/test_x.py", "sub/docs/testing/x.md", "testing/x.md",
-                         "a/b_test.go", "src/test/java/A.java", "sub/docs/specs/x.md"):
+            for path in DOCS_TEST_PATHS + ("a/b_test.go", "src/test/java/A.java", "sub/docs/specs/x.md"):
                 self.assertTrue(any(p.search(path) for p in patterns), path)
 
 
@@ -466,13 +473,13 @@ class GuardBash(unittest.TestCase):
                     self.assertEqual(reason(out), expected[row], row)
 
     # followups-guard-tidy: rules 1, 2, 4 and 5 read normalise(command) (R1, R2). `rule` names the expected reason.
-    def assertDecisions(self, rule, commands, cwd, agents=None, branch=None):
+    def assertDecisions(self, rule, commands, cwd, agents=None, branch=None, env=None):
         if agents is None:
             agents = GOVERNED if rule == "rule 5" else self.SDLC_AGENTS
         for command in commands:
-            with self.subTest(rule=rule, command=command):
+            with self.subTest(rule=rule, command=command, env=env):
                 for agent in agents:
-                    got = self.bash_reason(command, agent, cwd=cwd)
+                    got = self.bash_reason(command, agent, cwd=cwd, env=env)
                     label = f"{agent}: {command!r}"
                     if rule is None:
                         self.assertIsNone(got, label)
@@ -583,19 +590,51 @@ class GuardBash(unittest.TestCase):
             self.assertDecisions("rule 5", rule5, repo)
             self.assertDecisions(None, rule5, repo, agents=("sdlc-api-contract",))  # it may commit
 
-    def test_show_runs_with_push_or_commit_in_the_slug_pass(self):  # Covers: R4, E8
+    def test_show_runs_with_push_or_commit_in_the_slug_pass(self):  # Covers: R4, E8 (A3: changed)
         with GitRepo("feature/x") as repo:
             self.assertDecisions(None, (
                 "~/.claude/bin/sdlc-tidy commit-ownership --show", "~/.claude/bin/sdlc-tidy push-fix --show",
-                "/home/u/git/x/bin/sdlc-tidy push-fix --show", "sdlc-tidy git-commit --show --base main",
-                "/home/u/git/x/bin/sdlc-tidy push-fix --show --allow-mixed --base origin/main"), repo, agents=ALL_SDLC)
+                "~/.claude/bin/sdlc-tidy push-fix --show --allow-mixed --base origin/main",
+                "sdlc-tidy git-commit --show --base main"), repo, agents=ALL_SDLC)
             self.assertDecisions("rule 1", ("~/.claude/bin/sdlc-tidy git-push",  # not --show: rule 1 comes first
-                                            "~/.claude/bin/sdlc-tidy git-push --show $(x)"), repo)
+                                            "~/.claude/bin/sdlc-tidy git-push --show $(x)",
+                                            # A3: not the installed script, so not a --show run
+                                            "/home/u/git/x/bin/sdlc-tidy push-fix --show",
+                                            "/home/u/git/x/bin/sdlc-tidy push-fix --show --allow-mixed --base origin/main"),
+                                 repo)
             self.assertDecisions("rule 5", ("sdlc-tidy git-commit --show; git commit -m x",), repo)
         with GitRepo("main") as repo:  # rule 2 has the --show exception too
             self.assertDecisions(None, ("~/.claude/bin/sdlc-tidy commit-ownership --show",
                                         "sdlc-tidy git-commit --show --base main"), repo,
                                  agents=("sdlc-implementer", "sdlc-api-contract"))
+
+    def test_show_run_accepts_only_the_installed_script(self):  # Covers: R4, E35 (A3)
+        home = {"HOME": "/home/u"}
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 5", ("./commit/sdlc-tidy x --show", "sdlc-tidy x --show --base commit"), repo)
+            self.assertDecisions("rule 4", ("./commit/sdlc-tidy x --show",), repo, agents=("sdlc-api-contract",))
+            self.assertDecisions("rule 1", ("/tmp/push/sdlc-tidy x --show", "sdlc-tidy x --show --base push"), repo)
+            self.assertDecisions("rule 4", ("./x/sdlc-tidy x --show", "bin/sdlc-tidy x --show"), repo)
+            self.assertDecisions(None, ("sdlc-tidy x --show", "~/.claude/bin/sdlc-tidy x --show"), repo,
+                                 agents=ALL_SDLC)
+            self.assertDecisions(None, ("/home/u/.claude/bin/sdlc-tidy x --show",), repo, agents=ALL_SDLC, env=home)
+            config = "/home/u/.config/claude/bin/sdlc-tidy x --show"
+            self.assertDecisions(None, (config,), repo, agents=ALL_SDLC,
+                                 env=dict(home, CLAUDE_CONFIG_DIR="/home/u/.config/claude"))
+            self.assertDecisions("rule 4", (config,), repo, env=home)  # without CLAUDE_CONFIG_DIR
+            self.assertDecisions(None, ("/home/u/cfg/bin/sdlc-tidy x --show",), repo, agents=ALL_SDLC,
+                                 env=dict(home, CLAUDE_CONFIG_DIR="~/cfg"))
+        with GitRepo("main") as repo:
+            self.assertDecisions("rule 2", ("sdlc-tidy x --show --base commit",), repo,
+                                 agents=("sdlc-implementer", "sdlc-api-contract"), branch="main")
+
+    def test_documented_comment_gaps_give_no_decision(self):  # Covers: R2, E34 (A3)
+        # A known gap (spec "Still not caught"): move these rows to the denied lists when it is closed.
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions(None, ("echo hi #x\\\ngh pr cre\\\nate --fill",
+                                        "echo hi #x\\\ngh api repos/o/r/pu\\\nlls -f t=x",
+                                        "echo hi #x\\\ngit pu\\\nll",
+                                        "a=(\n# c\\\npu\\\nsh\n)\ngit \"${a[@]}\""), repo, agents=ALL_SDLC)
 
     def test_gh_pr_new_and_api_pulls_are_denied(self):  # Covers: R5, E11, E6
         with GitRepo("feature/x") as repo:
@@ -666,11 +705,16 @@ class GuardBash(unittest.TestCase):
             "timeout 600 sdlc-tidy x --show", 'bash -c "sdlc-tidy x --show"',
             "env python3 ~/.claude/bin/sdlc-tidy x --show"))
 
-    def test_sdlc_tidy_show_passes(self):  # Covers: R21
+    def test_sdlc_tidy_show_passes(self):  # Covers: R21; followups-guard-tidy R4, E35 (A3: changed)
         self.assertNoDecision((
             "sdlc-tidy x --show", "sdlc-tidy --show x", "~/.claude/bin/sdlc-tidy x --show",
-            "~/.claude/bin/sdlc-tidy x --show --base main", "bin/sdlc-tidy x --show --allow-mixed --base origin/main",
-            "/home/u/.claude/bin/sdlc-tidy tidy-history --show"))
+            "~/.claude/bin/sdlc-tidy x --show --base main"))
+        # A3: the installed script under $HOME, as the guard's HOME gives it
+        for agent in self.SDLC_AGENTS:
+            self.assertIsNone(self.bash("/home/u/.claude/bin/sdlc-tidy tidy-history --show", agent,
+                                        env={"HOME": "/home/u"}), agent)
+        # A3: any other path ending in sdlc-tidy is not a --show run
+        self.assertDecisions("rule 4", ("bin/sdlc-tidy x --show --allow-mixed --base origin/main",), None)
 
     # Covers: R21; commit-ownership R7, R23 (a plain commit is now a rule-5 case), R27 (A3: `git stash push` is denied)
     def test_read_only_uses_pass(self):
@@ -833,13 +877,22 @@ class GuardEdits(unittest.TestCase):
                                  RULE3_REASON.format("tests/test_x.py"))
                 self.assertIsNone(self.edit(os.path.join(project, "src/app.py"), project=project))
 
-    def test_default_test_paths_skip_docs_other_than_specs(self):  # Covers: R7, E15
+    def test_cr_only_line_endings_are_lines(self):  # Covers: R8, E36 (A3)
+        with tempfile.TemporaryDirectory() as project:
+            write_test_paths(project, b"^checks/\r^tests/\r")  # two patterns
+            for rel in ("tests/test_a.py", "checks/a.js"):
+                out = self.edit_out(os.path.join(project, rel), project=project)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(reason(out), RULE3_REASON.format(rel), rel)
+            self.assertIsNone(self.edit(os.path.join(project, "src/a.py"), project=project))
+
+    def test_default_test_paths_skip_docs_other_than_specs(self):  # Covers: R7, E15 (A3: changed)
         with tempfile.TemporaryDirectory() as project:  # no .sdlc/test-paths
-            for rel in ("docs/testing/test-strategy.md", "docs/tests/test_x.py", "docs/usage.md"):
+            for rel in DOCS_NOT_TEST_PATHS:  # A3: only Markdown under the top-level docs/ is exempt
                 for path in (rel, os.path.join(project, rel)):
                     for tool in ("Edit", "Write"):
                         self.assertIsNone(self.edit(path, tool=tool, project=project), f"{tool} {path}")
-            for rel in ("docs/specs/x.md", "tests/test_x.py", "sub/docs/testing/x.md", "testing/x.md"):
+            for rel in DOCS_TEST_PATHS:
                 for path in (rel, os.path.join(project, rel)):
                     out = self.edit_out(path, project=project)
                     self.assertEqual(decision(out), "deny", path)
