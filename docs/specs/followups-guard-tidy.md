@@ -1357,3 +1357,32 @@ CI4. README.md: Part A items 1, 3, 4 and 5. Verify:
      `python3 -m unittest tests.test_commit_ownership.Readme tests.test_tidy.Docs -v`.
 CI5. Full run: `python3 -m unittest discover -s tests -v` passes. `git status --porcelain --untracked-files=all` lists
      only the implementer's four files (plus the test writer's three, if they ran in parallel).
+
+## Known issues
+Recorded after the fourth review (sdlc-reviewer PASS; /code-review with no important findings). None is fixed on this
+branch. Each has a fix idea for a later branch.
+- **K1.** A `.sdlc/test-paths` line such as `x{4294967296}`, or one with deeply nested groups, makes `re.compile` raise
+  `OverflowError` or `RecursionError`, not `re.error`. The guard then denies with a generic "guard error" (no file or
+  line), and sdlc-tidy shows a traceback. Fix: catch these in `test_patterns` and raise `BadTestPaths` with the line.
+- **K2.** The agent files' hook commands hard-code `$HOME/.claude/hooks/sdlc-agents/guard.py`, while install.sh links
+  under `$CLAUDE_CONFIG_DIR`. With `CLAUDE_CONFIG_DIR` set and nothing under `~/.claude`, every agent tool call is
+  blocked (exit 2). Fix: use `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` in the agent frontmatter.
+- **K3.** sdlc-tidy splits `.sdlc/test-cmd` with `str.splitlines`, which also splits at `\x0b`, `\x0c`, `\x1c`-`\x1e`,
+  `\x85`, U+2028 and U+2029. Fix: split the bytes, as `test_patterns` does.
+- **K4.** A relative `CLAUDE_CONFIG_DIR` is made absolute against different folders by the guard and by sdlc-tidy, so
+  a printed `--show` line may be denied (it fails closed). Fix: refuse a relative value, or compare it as written.
+- **K5.** A push remote given as a bare relative path that `looks_like_url` does not recognise (`fork.git`,
+  `repos/fork.git`) is treated as a remote name: no N6, and "could not check". Fix: when `git remote get-url --push`
+  fails, treat the value as a URL or path, as git does.
+- **K6.** Printed paths with `+ : , = %` are left unquoted by `shlex.quote` but rejected by `show_run`'s character set.
+  So R19's "every printed path that needs no quoting is accepted" overstates; it fails closed. Fix: state the
+  character set in R19, or widen `SHOW_CHARS`.
+- **K7.** The comment-plus-continuation gap (E34, "Still not caught") remains. Fix: a comment-aware third text (open
+  question 4).
+- **K8.** Commit-ownership K6 remains: test paths and arguments with `push` or `commit` are over-blocked. The K6
+  relaxation was dropped in A2 because every version leaked. Fix idea: a separately designed and reviewed allow-list
+  of test-runner commands (for example `pytest`, `go test`, `npm test`), allowed only as a single plain segment.
+- **K9.** Process: the implementer cannot verify its own sdlc-tidy edits. It may not run the script, and in parallel
+  mode it does not read the tests. In round 1 it tried a split-string work-around, which the permission check
+  blocked. Fix idea: a sanctioned check step, for example the orchestrator running the full suite after the tests
+  commit and passing the failures back.
