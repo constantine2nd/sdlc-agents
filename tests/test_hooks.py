@@ -1,6 +1,8 @@
 """Tests for the pipeline's hooks. Run: python3 -m unittest discover -s tests"""
+import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +13,15 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
 RUN_LOG = os.path.join(ROOT, "hooks", "run_log.py")
+
+
+def load_guard():
+    """followups-guard-tidy: hooks/guard.py as a module, for in-process checks (no bytecode written to hooks/)."""
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("sdlc_guard_under_test", GUARD)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run(script, payload, env=None, timeout=20):
@@ -44,6 +55,73 @@ GOVERNED = ("sdlc-analyst", "sdlc-spec-writer", "sdlc-test-writer", "sdlc-implem
 # commit-ownership R23: no global identity, no global or system git config, nothing from the caller's GIT_* variables.
 GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 GIT_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+# Every sdlc agent: the governed ones and sdlc-api-contract.
+ALL_SDLC = GOVERNED + ("sdlc-api-contract",)
+# Rule 2's reason (commit-ownership R7), and the start of rule 4's (tidy-history R21).
+MAIN_REASON = "{} may not commit on {}. Stop and report: work happens on a feature branch."
+RULE4_PREFIX = "{} may not rebase, pull, or run sdlc-tidy"
+# Rule 3's reason, and the fail-closed reason of followups-guard-tidy R9.
+RULE3_REASON = ("sdlc-implementer may not change {}: tests and the spec are written by other agents. If a test or the "
+                "spec looks wrong, leave it and report it as a test dispute or spec gap.")
+BAD_PATHS_REASON = ("sdlc-implementer may not edit any file: {}. The guard cannot tell test files from code until it "
+                    "is fixed. Stop and report.")
+# followups-guard-tidy R10: the end of the guard-error reason.
+GUARD_ERROR_TAIL = "): {}'s call is denied because the guard could not check it. Stop and report."
+
+# followups-guard-tidy R11, Design "Timing rows": (row, command, (pushes, commits, rule4_violation)).
+LONG_COMMANDS = (
+    ("L1", "git" + " --git-dir=v" * 20000 + " status", (False, False, False)),
+    ("L2", "git" + " --git-dir=v" * 40 + " x", (False, False, False)),
+    ("L3", "git" + " --git-dir=v" * 20000 + " commit", (False, True, False)),
+    ("L4", "git com" + "\\\n" * 50000 + "mit", (False, True, False)),
+    ("L5", "\\" * 100001 + "\n" + "git status", (False, False, False)),
+    ("L6", "git status " + "$'" * 50000, (False, False, False)),
+    ("L7", "git " + "\\'" * 50000 + " push", (True, False, False)),
+)
+
+
+def regex_error(pattern):
+    """The text of the re.error that compiling `pattern` raises, as the guard puts it in its message."""
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return str(e)
+    raise AssertionError(f"{pattern!r} compiles")
+
+
+def write_test_paths(project, data):
+    """Writes <project>/.sdlc/test-paths with the given bytes; returns its path."""
+    os.makedirs(os.path.join(project, ".sdlc"), exist_ok=True)
+    path = os.path.join(project, ".sdlc", "test-paths")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def bad_test_paths_fixtures():
+    """followups-guard-tidy E13: (name, setup(project), str(BadTestPaths) or a prefix ending in "(", exact?)."""
+    def regex(project):
+        write_test_paths(project, b"# c\n^checks/\n(\n")
+
+    def utf8(project):
+        write_test_paths(project, b"^a/\n\xff\n")
+
+    def directory(project):
+        os.makedirs(os.path.join(project, ".sdlc", "test-paths"))
+
+    def dangling(project):
+        os.makedirs(os.path.join(project, ".sdlc"))
+        os.symlink(os.path.join(project, "nowhere"), os.path.join(project, ".sdlc", "test-paths"))
+
+    def fifo(project):
+        os.makedirs(os.path.join(project, ".sdlc"))
+        os.mkfifo(os.path.join(project, ".sdlc", "test-paths"))
+
+    return (("invalid regex", regex, ".sdlc/test-paths line 3 is not a valid regular expression (", False),
+            ("not UTF-8", utf8, ".sdlc/test-paths line 2 is not valid UTF-8", True),
+            ("a directory", directory, ".sdlc/test-paths is not a regular file", True),
+            ("a dangling symlink", dangling, ".sdlc/test-paths is not a regular file", True),
+            ("a FIFO", fifo, ".sdlc/test-paths is not a regular file", True))
 
 
 class GitRepo:
@@ -59,6 +137,109 @@ class GitRepo:
 
     def __exit__(self, *exc):
         self.dir.cleanup()
+
+
+class GuardFunctions(unittest.TestCase):
+    """followups-guard-tidy: the guard's functions, loaded in-process."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.guard = load_guard()
+
+    def test_normalise_examples(self):  # Covers: R1
+        normalise = self.guard.normalise
+        for command, expected in (("git com\\\nmit", "git commit"),         # an odd run: a line continuation
+                                  ("echo a\\\\\ngit push", "echo a\ngit push"),  # an even run: nothing removed
+                                  ("echo a\\\\\\\ngit push", "echo agit push"),  # three: the last one and \n go
+                                  ("git com$'m'it", "git commit"),
+                                  ('git com$"m"it', "git commit"),
+                                  ("git status", "git status"),
+                                  ("a\\", "a")):                              # no newline: the quote strip
+            with self.subTest(command=command):
+                self.assertEqual(normalise(command), expected)
+
+    # Covers: R11, E12 (replaces GuardBash.test_guard_decides_quickly_on_long_commands, commit-ownership K10)
+    def test_decision_functions_are_linear(self):
+        g = self.guard
+        for row, command, expected in LONG_COMMANDS:
+            with self.subTest(row=row, characters=len(command)):
+                start = time.perf_counter()
+                got = (g.pushes(command), g.commits(command), g.rule4_violation(command))
+                elapsed = time.perf_counter() - start
+                self.assertEqual(tuple(bool(x) for x in got), expected, row)
+                self.assertLess(elapsed, 1.0, f"{row}: the decision functions took {elapsed:.3f} s")
+
+    def bad_paths_message(self, project):
+        with self.assertRaises(self.guard.BadTestPaths) as caught:
+            self.guard.test_patterns(project)
+        return str(caught.exception)
+
+    def test_test_patterns_raises_bad_test_paths(self):  # Covers: R8, E13
+        self.assertTrue(issubclass(self.guard.BadTestPaths, Exception))
+        cases = [
+            ("invalid regex on line 3", lambda p: write_test_paths(p, b"# c\n^checks/\n(\n"),
+             f".sdlc/test-paths line 3 is not a valid regular expression ({regex_error('(')})"),
+            ("not UTF-8 on line 2", lambda p: write_test_paths(p, b"^a/\n\xff\n"),
+             ".sdlc/test-paths line 2 is not valid UTF-8"),
+            ("the first bad line counts, blank and # lines included", lambda p: write_test_paths(p, b"\n# x\n\n[\n(\n"),
+             f".sdlc/test-paths line 4 is not a valid regular expression ({regex_error('[')})"),
+            ("a directory", lambda p: os.makedirs(os.path.join(p, ".sdlc", "test-paths")),
+             ".sdlc/test-paths is not a regular file"),
+            ("a dangling symlink", lambda p: (os.makedirs(os.path.join(p, ".sdlc")),
+                                              os.symlink(os.path.join(p, "nowhere"),
+                                                         os.path.join(p, ".sdlc", "test-paths"))),
+             ".sdlc/test-paths is not a regular file"),
+        ]
+        for name, setup, message in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as project:
+                setup(project)
+                self.assertEqual(self.bad_paths_message(project), message)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read a file with mode 000")
+    def test_test_patterns_raises_on_an_unreadable_file(self):  # Covers: R8, E13
+        with tempfile.TemporaryDirectory() as project:
+            path = write_test_paths(project, b"^checks/\n")
+            os.chmod(path, 0)
+            try:
+                self.assertEqual(self.bad_paths_message(project), ".sdlc/test-paths cannot be read (Permission denied)")
+            finally:
+                os.chmod(path, 0o644)
+
+    def test_usable_test_paths_files(self):  # Covers: R7, R8, E13
+        g = self.guard
+        matches = lambda patterns, path: any(p.search(path) for p in patterns)
+        for name, data in (("empty", b""), ("only # and blank lines", b"# nothing yet\n\n   \n# later\n")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as project:
+                write_test_paths(project, data)
+                patterns = g.test_patterns(project)  # the defaults
+                self.assertTrue(matches(patterns, "tests/test_x.py"), name)
+                self.assertFalse(matches(patterns, "src/app.py"), name)
+        with self.subTest("custom patterns are used as written"), tempfile.TemporaryDirectory() as project:
+            write_test_paths(project, b"# this project's checks\n\n(^|/)testing/\n")
+            patterns = g.test_patterns(project)
+            self.assertTrue(matches(patterns, "docs/testing/x.md"))
+            self.assertFalse(matches(patterns, "tests/test_x.py"))
+        with self.subTest("a symlink to a regular file is read"), tempfile.TemporaryDirectory() as project:
+            target = os.path.join(project, "paths.txt")
+            with open(target, "wb") as f:
+                f.write(b"^checks/\n")
+            os.makedirs(os.path.join(project, ".sdlc"))
+            os.symlink(target, os.path.join(project, ".sdlc", "test-paths"))
+            patterns = g.test_patterns(project)
+            self.assertTrue(matches(patterns, "checks/a.js"))
+            self.assertFalse(matches(patterns, "tests/test_x.py"))
+
+    def test_default_test_paths_skip_docs_other_than_specs(self):  # Covers: R7, E15
+        g = self.guard
+        self.assertEqual(len(g.DEFAULT_TEST_PATHS), 5)
+        with tempfile.TemporaryDirectory() as project:
+            patterns = g.test_patterns(project)  # no .sdlc/test-paths
+            for path in ("docs/testing/test-strategy.md", "docs/tests/test_x.py", "docs/usage.md", "docs/a.test.js",
+                         "docs/src/test/A.java", "docs/FooTest.java"):
+                self.assertFalse(any(p.search(path) for p in patterns), path)
+            for path in ("docs/specs/x.md", "tests/test_x.py", "sub/docs/testing/x.md", "testing/x.md",
+                         "a/b_test.go", "src/test/java/A.java", "sub/docs/specs/x.md"):
+                self.assertTrue(any(p.search(path) for p in patterns), path)
 
 
 class GuardBash(unittest.TestCase):
@@ -258,25 +439,132 @@ class GuardBash(unittest.TestCase):
                     for agent in self.SDLC_AGENTS:
                         self.assertIsNone(self.bash(command, agent, cwd=repo), f"{agent}: {command!r}")
 
-    def test_guard_decides_quickly_on_long_commands(self):  # Covers: R32, R31, E41, E44 (commit-ownership A3)
-        bound = 0.5  # seconds per guard subprocess, interpreter start-up included
-        cases = (("git " + "--git-dir=v " * 5000 + "status", None),
-                 ("git " + "--git-dir=v " * 40 + "x", None),
-                 ("git " + "--git-dir=v " * 5000 + "commit", COMMIT_REASON.format("sdlc-implementer")))
+    # followups-guard-tidy: the timing test moved in-process (GuardFunctions.test_decision_functions_are_linear, K10).
+    def test_long_commands_get_the_right_decision(self):  # Covers: R11, E12
+        expected = {"L1": None, "L3": COMMIT_REASON.format("sdlc-implementer"),
+                    "L4": COMMIT_REASON.format("sdlc-implementer"), "L7": PUSH_REASON.format("sdlc-implementer")}
         with GitRepo("feature/x") as repo:
-            for command, expected in cases:
-                label = f"{command[:30]}... ({len(command)} characters)"
-                with self.subTest(command=label):
+            for row, command, _ in LONG_COMMANDS:
+                if row not in expected:
+                    continue
+                with self.subTest(row=row, characters=len(command)):
                     payload = {"agent_type": "sdlc-implementer", "tool_name": "Bash",
                                "tool_input": {"command": command}, "cwd": repo}
-                    start = time.monotonic()
                     try:
-                        out = run(GUARD, payload, {"CLAUDE_PROJECT_DIR": repo}, timeout=5)
+                        out = run(GUARD, payload, {"CLAUDE_PROJECT_DIR": repo})  # the default 20 s timeout
                     except subprocess.TimeoutExpired:
-                        self.fail(f"the guard took more than 5 s on {label}")
-                    elapsed = time.monotonic() - start
-                    self.assertEqual(reason(out), expected, label)
-                    self.assertLess(elapsed, bound, f"the guard took {elapsed:.3f} s on {label}")
+                        self.fail(f"the guard took more than 20 s on {row}")
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertEqual(reason(out), expected[row], row)
+
+    # followups-guard-tidy: rules 1, 2, 4 and 5 read normalise(command) (R1, R2). `rule` names the expected reason.
+    def assertDecisions(self, rule, commands, cwd, agents=None, branch=None):
+        if agents is None:
+            agents = GOVERNED if rule == "rule 5" else self.SDLC_AGENTS
+        for command in commands:
+            with self.subTest(rule=rule, command=command):
+                for agent in agents:
+                    got = self.bash_reason(command, agent, cwd=cwd)
+                    label = f"{agent}: {command!r}"
+                    if rule is None:
+                        self.assertIsNone(got, label)
+                    elif rule == "rule 1":
+                        self.assertEqual(got, PUSH_REASON.format(agent), label)
+                    elif rule == "rule 2":
+                        self.assertEqual(got, MAIN_REASON.format(agent, branch), label)
+                    elif rule == "rule 5":
+                        self.assertEqual(got, COMMIT_REASON.format(agent), label)
+                    elif rule == "rule 4":
+                        self.assertIsNotNone(got, label)
+                        self.assertTrue(got.startswith(RULE4_PREFIX.format(agent)), f"{label}: {got!r}")
+                    else:
+                        raise AssertionError(f"unknown rule {rule!r}")
+
+    def test_line_continuations_inside_a_word_are_denied(self):  # Covers: R1, R2, E1, E2
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 5", ("git com\\\nmit -m x",), repo)
+            self.assertDecisions("rule 1", ("git pu\\\nsh", "g\\\nit push",
+                                            "echo a\\\\\ngit push"),  # E1: an even run is no continuation
+                                 repo)
+            self.assertDecisions("rule 4", ("git reb\\\nase main", "sdlc-ti\\\ndy x", "git pu\\\nll"), repo)
+            # E1: odd runs are continuations, so the shell reads `agit` (and `xcommit`): no git word, no decision
+            self.assertDecisions(None, ("echo a\\\ngit push", "echo a\\\\\\\ngit push", "x\\\ncommit"), repo,
+                                 agents=ALL_SDLC)
+
+    def test_dollar_quotes_inside_a_word_are_denied(self):  # Covers: R1, R2, E2
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 5", ("git com$'m'it -m x", 'git com$"m"it -m x', "git co''mmit -m x"), repo)
+            self.assertDecisions("rule 1", ("git pu$'s'h", "$'git' push"), repo)
+            self.assertDecisions("rule 4", ("git reba$'s'e", "sdlc-tid$'y' x"), repo)
+
+    def test_push_and_commit_need_a_git_or_gh_word(self):  # Covers: R3, E7
+        commands = ("go test ./internal/push/...", "pytest tests/push/", "pytest tests/test_commit.py", "npm run push",
+                    "make push", "docker push img", "hg commit -m x", "svn commit",
+                    "python3 -m unittest tests.test_commit_ownership")
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions(None, commands, repo, agents=ALL_SDLC)
+        with GitRepo("main") as repo:  # E7: rule 2 needs the git word too
+            self.assertDecisions(None, ("pytest tests/test_commit.py", "pytest tests/commit/", "hg commit -m x"), repo,
+                                 agents=("sdlc-implementer", "sdlc-api-contract", "sdlc-reviewer"))
+
+    def test_git_or_gh_word_anywhere_or_a_dollar_counts(self):  # Covers: R3, E3, E4, E5, E6
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 1", (
+                "/usr/lib/git-core/git-push", "cd /home/u/git/app && pytest tests/push",
+                "pytest --rootdir=.git tests/push",  # E3
+                "echo push | xargs git",  # E4: the git word may come after
+                "$G push", "G=git; $G push", "`echo git` push", "go test ./internal/push/... $X",
+                "pytest tests/push/ `x`",  # E5: a $ or backtick fails closed
+                "pytest tests/push/ && git status", "push.sh; gh pr view 1", "git stash push -m wip",
+                "gh repo sync --source x push"), repo)  # E6: over-blocking that remains
+            rule5 = ("/usr/lib/git-core/git-commit -m x", "git-commit -m x",  # E3
+                     "commit | xargs git",  # E4
+                     "pytest tests/commit/ -k $K",  # E5
+                     "git commit-graph write")  # E6
+            self.assertDecisions("rule 5", rule5, repo)
+            self.assertDecisions(None, rule5, repo, agents=("sdlc-api-contract",))  # it may commit
+            self.assertDecisions(None, ("curl https://github.com/o/r/push",), repo, agents=ALL_SDLC)  # E3: not `git`
+
+    def test_show_runs_with_push_or_commit_in_the_slug_pass(self):  # Covers: R4, E8
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions(None, (
+                "~/.claude/bin/sdlc-tidy commit-ownership --show", "~/.claude/bin/sdlc-tidy push-fix --show",
+                "/home/u/git/x/bin/sdlc-tidy push-fix --show", "sdlc-tidy git-commit --show --base main",
+                "/home/u/git/x/bin/sdlc-tidy push-fix --show --allow-mixed --base origin/main"), repo, agents=ALL_SDLC)
+            self.assertDecisions("rule 1", ("~/.claude/bin/sdlc-tidy git-push",  # not --show: rule 1 comes first
+                                            "~/.claude/bin/sdlc-tidy git-push --show $(x)"), repo)
+            self.assertDecisions("rule 5", ("sdlc-tidy git-commit --show; git commit -m x",), repo)
+        with GitRepo("main") as repo:  # rule 2 has the --show exception too
+            self.assertDecisions(None, ("~/.claude/bin/sdlc-tidy commit-ownership --show",
+                                        "sdlc-tidy git-commit --show --base main"), repo,
+                                 agents=("sdlc-implementer", "sdlc-api-contract"))
+
+    def test_gh_pr_new_and_api_pulls_are_denied(self):  # Covers: R5, E11, E6
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions("rule 1", (
+                "gh pr new --fill", "gh -R o/r pr new", "gh api repos/o/r/pulls", "gh api --method GET repos/o/r/pulls",
+                "gh api -X POST repos/o/r/pulls", "gh api repos/o/r/pulls -f title=x",
+                "gh api repos/o/r/pulls/12/merge -X PUT",
+                "gh pr list --search new"), repo)  # E6: an accepted over-block (word order, gate 2)
+            self.assertDecisions(None, ("gh api repos/o/r/issues", "gh pr list", "gh pr view 3",
+                                        "echo gh api repos/o/r/pulls", "grep -n 'gh pr new' README.md"), repo)
+
+    def test_normalised_commits_keep_rule_order_and_reasons(self):  # Covers: R6, R2, E9, E10
+        for branch in ("main", "master"):  # E9: rule 2, for every sdlc agent, sdlc-api-contract included
+            with GitRepo(branch) as repo:
+                self.assertDecisions("rule 2", ("git com\\\nmit -m x", "git com$'m'it -m x"), repo,
+                                     agents=("sdlc-implementer", "sdlc-api-contract", "sdlc-reviewer"), branch=branch)
+                self.assertDecisions("rule 1", ("git pu\\\nsh && git commit -m x",), repo)  # rule 1 before rule 2
+        with GitRepo("feature/x") as repo:
+            # E10: sdlc-api-contract may commit; rules 1 and 4 still apply to it
+            self.assertDecisions(None, ("git com\\\nmit -m x", "git com$'m'it -m x"), repo,
+                                 agents=("sdlc-api-contract",))
+            self.assertDecisions("rule 1", ("git pu\\\nsh",), repo, agents=("sdlc-api-contract",))
+            self.assertDecisions("rule 4", ('git commit -m "Add pull-to-refresh"',), repo,
+                                 agents=("sdlc-api-contract",))  # K7, unchanged
+            # rule 5 before rule 4, with a normalised commit word
+            self.assertDecisions("rule 5", ("git com\\\nmit -m 'rebase later'",), repo)
+            self.assertDecisions("rule 4", ("git com\\\nmit -m 'rebase later'",), repo, agents=("sdlc-api-contract",))
 
     # Rule 4 (docs/specs/tidy-history.md, R21 as of Amendment 2): a strict word rule. A command that mentions rebase,
     # sdlc-tidy or git ... pull is denied unless it is a plain read-only use or a plain `sdlc-tidy <slug> --show` run.
@@ -422,6 +710,117 @@ class GuardEdits(unittest.TestCase):
     def test_bad_input_gives_no_decision(self):
         out = subprocess.run([sys.executable, GUARD], input="not json", capture_output=True, text=True)
         self.assertEqual((out.returncode, out.stdout), (0, ""))
+
+    # followups-guard-tidy: fail closed (R9, R10) and the docs/ exclusion of the default test paths (R7).
+    def edit_out(self, path, agent="sdlc-implementer", tool="Edit", project=None):
+        project = project or self.project
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        payload = {"agent_type": agent, "tool_name": tool, "tool_input": {key: path}, "cwd": project}
+        return run(GUARD, payload, {"CLAUDE_PROJECT_DIR": project})
+
+    EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+    ANY_PATHS = ("src/app.py", "tests/test_x.py", "README.md", ".sdlc/test-paths")  # code, tests, docs, the file
+
+    def assertEveryEditDenied(self, project, message, exact=True):
+        tail = ". The guard cannot tell test files from code until it is fixed. Stop and report."
+        for tool in self.EDIT_TOOLS:
+            for rel in self.ANY_PATHS:
+                path = os.path.join(project, rel)
+                label = f"{tool} {rel}"
+                out = self.edit_out(path, tool=tool, project=project)
+                self.assertEqual(out.returncode, 0, f"{label}: {out.stderr}")
+                self.assertEqual(decision(out), "deny", f"{label}: {out.stderr}")
+                if exact:
+                    self.assertEqual(reason(out), BAD_PATHS_REASON.format(message), label)
+                else:
+                    self.assertTrue(reason(out).startswith(f"sdlc-implementer may not edit any file: {message}"),
+                                    f"{label}: {reason(out)!r}")
+                    self.assertTrue(reason(out).endswith(tail), f"{label}: {reason(out)!r}")
+
+    def test_bad_test_paths_deny_every_implementer_edit(self):  # Covers: R9, E13
+        for name, setup, message, exact in bad_test_paths_fixtures():
+            with self.subTest(name), tempfile.TemporaryDirectory() as project:
+                setup(project)
+                self.assertEveryEditDenied(project, message, exact)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read a file with mode 000")
+    def test_unreadable_test_paths_deny_every_implementer_edit(self):  # Covers: R9, E13
+        with tempfile.TemporaryDirectory() as project:
+            path = write_test_paths(project, b"^checks/\n")
+            os.chmod(path, 0)
+            try:
+                self.assertEveryEditDenied(project, ".sdlc/test-paths cannot be read (Permission denied)")
+            finally:
+                os.chmod(path, 0o644)
+
+    def test_bad_test_paths_leave_other_agents_and_bash_alone(self):  # Covers: R9, E13
+        for name, setup, _, _ in bad_test_paths_fixtures():
+            with self.subTest(name), tempfile.TemporaryDirectory() as project:
+                setup(project)
+                for tool in self.EDIT_TOOLS:
+                    out = self.edit_out(os.path.join(project, "tests/test_x.py"), agent="sdlc-test-writer", tool=tool,
+                                        project=project)
+                    self.assertEqual((out.returncode, out.stdout), (0, ""), f"sdlc-test-writer {tool}: {out.stderr}")
+                for command, expected in (("ls", None), ("git push", PUSH_REASON.format("sdlc-implementer"))):
+                    payload = {"agent_type": "sdlc-implementer", "tool_name": "Bash",
+                               "tool_input": {"command": command}, "cwd": project}
+                    out = run(GUARD, payload, {"CLAUDE_PROJECT_DIR": project})
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertEqual(reason(out), expected, command)
+        # E13: an empty file, or one with only # and blank lines, gives the defaults
+        for data in (b"", b"# nothing yet\n\n  \n"):
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as project:
+                write_test_paths(project, data)
+                self.assertEqual(reason(self.edit_out(os.path.join(project, "tests/test_x.py"), project=project)),
+                                 RULE3_REASON.format("tests/test_x.py"))
+                self.assertIsNone(self.edit(os.path.join(project, "src/app.py"), project=project))
+
+    def test_default_test_paths_skip_docs_other_than_specs(self):  # Covers: R7, E15
+        with tempfile.TemporaryDirectory() as project:  # no .sdlc/test-paths
+            for rel in ("docs/testing/test-strategy.md", "docs/tests/test_x.py", "docs/usage.md"):
+                for path in (rel, os.path.join(project, rel)):
+                    for tool in ("Edit", "Write"):
+                        self.assertIsNone(self.edit(path, tool=tool, project=project), f"{tool} {path}")
+            for rel in ("docs/specs/x.md", "tests/test_x.py", "sub/docs/testing/x.md", "testing/x.md"):
+                for path in (rel, os.path.join(project, rel)):
+                    out = self.edit_out(path, project=project)
+                    self.assertEqual(decision(out), "deny", path)
+                    self.assertEqual(reason(out), RULE3_REASON.format(rel), path)
+        with tempfile.TemporaryDirectory() as project:  # a custom file is used as written
+            write_test_paths(project, b"(^|/)testing/\n")
+            out = self.edit_out(os.path.join(project, "docs/testing/x.md"), project=project)
+            self.assertEqual(reason(out), RULE3_REASON.format("docs/testing/x.md"))
+
+    def test_guard_error_denies_an_sdlc_agent_call(self):  # Covers: R10, E14
+        with tempfile.TemporaryDirectory() as project:  # no .sdlc/test-paths
+            cases = (({"tool_name": "Bash", "tool_input": "x"}, ("sdlc-implementer", "sdlc-reviewer"), "AttributeError"),
+                     ({"tool_name": "Bash", "tool_input": {"command": ["git", "status"]}},
+                      ("sdlc-implementer", "sdlc-reviewer"), "AttributeError"),
+                     ({"tool_name": "Edit", "tool_input": {"file_path": 5}}, ("sdlc-implementer",), "TypeError"))
+            for call, agents, error in cases:
+                for agent in agents:
+                    with self.subTest(call=call, agent=agent):
+                        payload = dict(call, agent_type=agent, cwd=project)
+                        out = run(GUARD, payload, {"CLAUDE_PROJECT_DIR": project})
+                        self.assertEqual(out.returncode, 0, out.stderr)
+                        self.assertEqual(decision(out), "deny", out.stderr)
+                        self.assertTrue(reason(out).startswith(f"guard error ({error}: "), reason(out))
+                        self.assertTrue(reason(out).endswith(GUARD_ERROR_TAIL.format(agent)), reason(out))
+                for agent in ("", "Explore"):  # not governed: no decision, never a guard error
+                    with self.subTest(call=call, agent=agent):
+                        out = run(GUARD, dict(call, agent_type=agent, cwd=project), {"CLAUDE_PROJECT_DIR": project})
+                        self.assertEqual((out.returncode, out.stdout), (0, ""), out.stderr)
+
+    def test_non_object_input_gives_no_decision(self):  # Covers: R10, E14
+        command = {"command": "git push"}
+        for raw in ("not json", "[1, 2]", '"x"', "null", "5",
+                    json.dumps({"agent_type": 5, "tool_name": "Bash", "tool_input": command}),
+                    json.dumps({"agent_type": ["sdlc-implementer"], "tool_name": "Bash", "tool_input": command}),
+                    json.dumps({"tool_name": "Bash", "tool_input": command})):  # agent_type missing
+            with self.subTest(raw=raw):
+                out = subprocess.run([sys.executable, GUARD], input=raw, capture_output=True, text=True, env=GIT_ENV,
+                                     timeout=20)
+                self.assertEqual((out.returncode, out.stdout), (0, ""), out.stderr)
 
 
 class RunLog(unittest.TestCase):

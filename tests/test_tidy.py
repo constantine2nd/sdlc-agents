@@ -26,9 +26,16 @@ REPO_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_
                       "GIT_IMPLICIT_WORK_TREE")
 
 # R25: no global or system git config, and nothing from the caller's GIT_* environment (which includes every
-# R3 repository-location variable).
-ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in REPO_LOCATION_VARS}
+# R3 repository-location variable). followups-guard-tidy R23: no CLAUDE_CONFIG_DIR either, so the developer's setting
+# cannot change the printed lines.
+ENV = {k: v for k, v in os.environ.items()
+       if not k.startswith("GIT_") and k not in REPO_LOCATION_VARS and k != "CLAUDE_CONFIG_DIR"}
 ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+GUARD = os.path.join(ROOT, "hooks", "guard.py")
+q = shlex.quote
+# followups-guard-tidy N2 and M30
+CHECKING = "sdlc-tidy: checking whether {} has {}"
+UNREADABLE_TEST_CMD = 'cannot read .sdlc/test-cmd ({}); fix it, or pass --test-cmd "<command>" or --no-tests'
 
 
 class TidyRepo:
@@ -203,6 +210,84 @@ def fold_lines(stdout, header):
 
 SUMMARY_FOLD_HEADER = "  fold map (tidy ← original + fixups):"
 PREVIEW_FOLD_HEADER = "  fold map (original + fixups, to be folded):"
+
+
+# --- followups-guard-tidy helpers ------------------------------------------------------------------------------------
+
+def raw_tag_block(status, remote, base, tag=TAG):
+    """R16: the blank line and the raw-tag block, for names that need no quoting."""
+    return ["",
+            f"  raw tag:       {status}",
+            f"  keep it:       git push {remote} refs/tags/{tag}",
+            f"  drop it:       git tag -d {tag}  # undo stops working after this",
+            f"  view trail:    git log --oneline {base}..refs/tags/{tag} --"]
+
+
+def bare_remote(repo, name="origin", push=("HEAD:refs/heads/feature/x",)):
+    """R23: a local bare repository as remote <name>, with `push` pushed to it by name; returns its path."""
+    path = os.path.join(repo.tmp, f"{name}.git")
+    subprocess.run(["git", "init", "-q", "--bare", path], env=ENV, check=True, capture_output=True)
+    repo.git("remote", "add", name, path)
+    for refspec in push:
+        repo.git("push", "-q", name, refspec)
+    return path
+
+
+def bare_git(path, *args):
+    return subprocess.run(["git", "-C", path, *args], env=ENV, capture_output=True, text=True, check=True,
+                          timeout=60).stdout.strip()
+
+
+def remote_refs(path):
+    return bare_git(path, "for-each-ref", "--format=%(refname) %(objectname)")
+
+
+def shell_script(repo, name, body):
+    """An executable /bin/sh script in repo.tmp (an upload-pack stand-in); returns its path."""
+    path = os.path.join(repo.tmp, name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\n" + body + "\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def commit_bytes(repo, path, data, message):
+    """Commits a file with exactly these bytes (TidyRepo.commit writes text)."""
+    full = os.path.join(repo.dir, path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "wb") as f:
+        f.write(data)
+    repo.git("add", "--", path)
+    repo.git("commit", "-q", "-m", message, env=repo._dates())
+
+
+def wait_gone(pid, seconds=5):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def regex_error(pattern):
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return str(e)
+    raise AssertionError(f"{pattern!r} compiles")
+
+
+def guard_show_run(command):
+    """The guard's show_run (rule 4's --show exception), loaded in-process from hooks/guard.py."""
+    import importlib.util
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("sdlc_guard_for_tidy_tests", GUARD)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.show_run(command)
 
 
 class TidyCase(unittest.TestCase):
@@ -556,6 +641,51 @@ class Prechecks(TidyCase):
             before = repo.before()
             self.assertRefused(repo.tidy("x"), "no test command", repo, before)
 
+    def test_unusable_test_command_file_is_refused(self):  # Covers: R20, E27 (followups-guard-tidy)
+        def bad_repo():
+            repo = TidyRepo(test_cmd=None)
+            commit_bytes(repo, ".sdlc/test-cmd", b"\xff true\n", "Add a test command that is not UTF-8")
+            standard(repo)
+            return repo
+
+        with self.subTest("not UTF-8: M30"), bad_repo() as repo:
+            before = repo.before()
+            lines = self.assertRefused(repo.tidy("x"), "cannot read .sdlc/test-cmd (not valid UTF-8)", repo, before)
+            self.assertEqual(lines[0], PREFIX + UNREADABLE_TEST_CMD.format("not valid UTF-8"))
+            self.assertEqual(lines[1:], [])
+        for flags in (["--test-cmd", "true"], ["--no-tests"]):  # the file is not read
+            with self.subTest(flags=flags), bad_repo() as repo:
+                raw = repo.sha("HEAD")
+                self.assertTidied(repo.tidy("x", *flags))
+                self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
+        with self.subTest("--show does not read it"), bad_repo() as repo:
+            before = repo.before()
+            out = repo.tidy("x", "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+            self.assertEqual(repo.snapshot(), before)
+        with self.subTest("not a regular file: still M11"), \
+                TidyRepo(test_cmd=None, base_files={".gitignore": ".sdlc/test-cmd/\n"}) as repo:
+            standard(repo)
+            repo.write({".sdlc/test-cmd/keep": "true\n"})  # an ignored folder named test-cmd
+            before = repo.before()
+            self.assertRefused(repo.tidy("x"), "no test command", repo, before)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read a file with mode 000")
+    def test_unreadable_test_command_file_is_refused(self):  # Covers: R20, E27 (followups-guard-tidy)
+        with TidyRepo(test_cmd=None, base_files={".gitignore": ".sdlc/test-cmd\n"}) as repo:
+            standard(repo)
+            repo.write({".sdlc/test-cmd": "true\n"})  # git-ignored and untracked
+            path = os.path.join(repo.dir, ".sdlc", "test-cmd")
+            os.chmod(path, 0)
+            try:
+                before = repo.before()
+                lines = self.assertRefused(repo.tidy("x"), "cannot read .sdlc/test-cmd (Permission denied)", repo,
+                                           before)
+                self.assertEqual(lines[0], PREFIX + UNREADABLE_TEST_CMD.format("Permission denied"))
+            finally:
+                os.chmod(path, 0o644)
+
 
 class Plan(TidyCase):
     def test_merge_commit_in_range_is_refused(self):  # Covers: R8, E10
@@ -711,6 +841,49 @@ class Plan(TidyCase):
             before = repo.before()
             lines = self.assertRefused(repo.tidy("x"), "touches more than one role", repo, before)
             self.assertEqual(lines[1:], ["  tests: checks/a.js", "  code/docs: x.py"])
+
+    def test_bad_test_paths_are_refused_before_any_change(self):  # Covers: R21, E17 (followups-guard-tidy)
+        cases = (
+            ("invalid regex", lambda r: commit_bytes(r, ".sdlc/test-paths", b"^a/\n(\n", "Add test paths"),
+             f".sdlc/test-paths line 2 is not a valid regular expression ({regex_error('(')}); fix it first"),
+            ("not UTF-8", lambda r: commit_bytes(r, ".sdlc/test-paths", b"^a/\n\xff\n", "Add test paths"),
+             ".sdlc/test-paths line 2 is not valid UTF-8; fix it first"),
+            ("a directory", lambda r: r.commit({".sdlc/test-paths/keep": "x\n"}, "Add a folder"),
+             ".sdlc/test-paths is not a regular file; fix it first"),
+        )
+        for name, setup, message in cases:
+            for args in (["x"], ["x", "--show"]):
+                with self.subTest(name, args=args), TidyRepo() as repo:
+                    setup(repo)
+                    standard(repo)
+                    ran = os.path.join(repo.tmp, "ran")
+                    before = repo.before()
+                    out = repo.tidy(*args, "--test-cmd", f"touch {shlex.quote(ran)}")
+                    lines = self.assertRefused(out, ".sdlc/test-paths", repo, before)
+                    self.assertEqual(lines[0], PREFIX + message)
+                    self.assertNotIn(PROGRESS, out.stderr)
+                    self.assertFalse(os.path.exists(ran), "the test command ran")
+            with self.subTest(name, fixups="none"), TidyRepo() as repo:  # the patterns are not loaded
+                setup(repo)
+                standard(repo, fixups=False)
+                before = repo.before()
+                for args in (["x"], ["x", "--show"]):
+                    self.assertNothingToTidy(repo.tidy(*args), repo)
+                    self.assertEqual(repo.snapshot(), before)
+
+    def test_docs_outside_specs_is_code_docs_by_default(self):  # Covers: R7, E16 (followups-guard-tidy)
+        with self.subTest("docs/testing/ and code"), TidyRepo() as repo:
+            c = standard(repo, fixups=False)
+            repo.fixup(c["C"], {"docs/testing/test-strategy.md": "strategy\n", "x.py": "impl v2\n"})
+            self.assertTidied(repo.tidy("x"))
+            self.assertTrue(repo.tag_exists())
+            self.assertEqual(len(repo.commits("main..feature/x")), 4)
+        with self.subTest("docs/testing/ and tests"), TidyRepo() as repo:
+            c = standard(repo, fixups=False)
+            repo.fixup(c["C"], {"docs/testing/test-strategy.md": "strategy\n", "tests/test_x.py": "test v2\n"})
+            before = repo.before()
+            lines = self.assertRefused(repo.tidy("x"), "touches more than one role", repo, before)
+            self.assertEqual(lines[1:], ["  tests: tests/test_x.py", "  code/docs: docs/testing/test-strategy.md"])
 
 
 class Tidy(TidyCase):
@@ -985,7 +1158,8 @@ class Tidy(TidyCase):
                     pid = int(f.read())
                 self.assertTrue(self._wait_gone(pid), "the test command's process group was not killed")
 
-    def test_never_pushes_or_touches_other_refs(self):  # Covers: R17, R18, E15
+    # Covers: R17, R18, E15; followups-guard-tidy R15, R16, R18, E24 (the pinned lease, the block; ls-remote only reads)
+    def test_never_pushes_or_touches_other_refs(self):
         with TidyRepo() as repo:
             standard(repo)
             remote = os.path.join(repo.tmp, "remote.git")
@@ -1004,11 +1178,13 @@ class Tidy(TidyCase):
             self.assertEqual(repo.sha("refs/tags/v1"), v1)
             self.assertEqual(repo.sha("refs/remotes/upstream/feature/x"), tracking)
             lines = out.stdout.splitlines()
-            # The push lines follow R18's format (fully qualified refs since A2).
-            self.assertIn("  push (yours):  git push --force-with-lease upstream refs/heads/feature/x", lines)
-            self.assertIn(f"                 git push upstream refs/tags/{TAG}", lines)
-            self.assertIn("  note: upstream/feature/x still has the raw history; the first push above replaces it",
-                          lines)
+            # followups-guard-tidy R18: the remote branch, the lease pinned to the remote-tracking commit; R16: the block
+            self.assertIn(f"  push (yours):  git push --force-with-lease=refs/heads/feature/x:{tracking} upstream "
+                          "refs/heads/feature/x:refs/heads/feature/x", lines)
+            self.assertIn("  note: upstream/feature/x still has the raw history; the push above replaces it", lines)
+            self.assertIn(f"  raw tag:       {TAG} exists only in this clone", lines)
+            self.assertIn(f"  keep it:       git push upstream refs/tags/{TAG}", lines)
+            self.assertNotIn(f"                 git push upstream refs/tags/{TAG}", lines)
 
     def test_needs_no_global_identity(self):  # Covers: R25
         with TidyRepo() as repo:
@@ -1022,7 +1198,7 @@ class Tidy(TidyCase):
 
 
 class Summary(TidyCase):
-    def test_summary_lines(self):  # Covers: R18
+    def test_summary_lines(self):  # Covers: R18; followups-guard-tidy R16, R18 (no remote configured)
         with TidyRepo() as repo:
             c = standard(repo)
             raw = repo.sha("HEAD")
@@ -1056,8 +1232,14 @@ class Summary(TidyCase):
                 f"{base}..refs/tags/{TAG} --",
                 "                 ~/.claude/bin/sdlc-tidy x --show",  # A3: the installed path
                 f"  undo:          git reset --hard refs/tags/{TAG}",
-                "  push (yours):  git push --force-with-lease origin refs/heads/feature/x",
-                f"                 git push origin refs/tags/{TAG}",
+                # followups-guard-tidy R18: no remote-tracking branch, so a plain push to the remote branch
+                "  push (yours):  git push origin refs/heads/feature/x:refs/heads/feature/x",
+                # R16: no remote is configured, so the check cannot tell
+                "",
+                f"  raw tag:       could not check origin; {TAG} may exist only in this clone",
+                f"  keep it:       git push origin refs/tags/{TAG}",
+                f"  drop it:       git tag -d {TAG}  # undo stops working after this",
+                f"  view trail:    git log --oneline {base}..refs/tags/{TAG} --",
             ])
             self.assertNotIn("note:", out.stdout)
 
@@ -1092,8 +1274,9 @@ class Summary(TidyCase):
                 self.assertIn(repo.short(sha), graph)
             self.assertNotIn("more raw commits", out.stdout)
 
-    def test_push_remote_follows_git_push_order(self):  # Covers: R18, E15, E20
-        cases = [("only branch.<b>.remote", [("branch.feature/x.remote", "upstream")], "upstream"),
+    # Covers: R18, E15, E20; followups-guard-tidy R18, E24 (the push names the remote branch; the lease is pinned)
+    def test_push_remote_follows_git_push_order(self):
+        cases =[("only branch.<b>.remote", [("branch.feature/x.remote", "upstream")], "upstream"),
                  ("plus remote.pushDefault", [("branch.feature/x.remote", "upstream"),
                                               ("remote.pushDefault", "origin")], "origin"),
                  ("plus branch.<b>.pushRemote", [("branch.feature/x.remote", "upstream"),
@@ -1106,18 +1289,143 @@ class Summary(TidyCase):
                 for key, value in config:
                     repo.git("config", key, value)
                 lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
-                self.assertIn(f"  push (yours):  git push --force-with-lease {remote} refs/heads/feature/x", lines)
-                self.assertIn(f"                 git push {remote} refs/tags/{TAG}", lines)
+                self.assertIn(f"  push (yours):  git push {remote} refs/heads/feature/x:refs/heads/feature/x", lines)
+                self.assertIn(f"  keep it:       git push {remote} refs/tags/{TAG}", lines)
                 self.assertFalse(any(l.startswith("  note:") for l in lines), lines)
         with self.subTest("the note uses the push remote"), TidyRepo() as repo:
             standard(repo)
+            raw = repo.sha("HEAD")
             repo.git("config", "branch.feature/x.remote", "upstream")
             repo.git("config", "branch.feature/x.pushRemote", "mine")
             repo.git("update-ref", "refs/remotes/mine/feature/x", "HEAD")
             lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
-            self.assertIn("  push (yours):  git push --force-with-lease mine refs/heads/feature/x", lines)
-            self.assertIn(f"                 git push mine refs/tags/{TAG}", lines)
-            self.assertIn("  note: mine/feature/x still has the raw history; the first push above replaces it", lines)
+            self.assertIn(f"  push (yours):  git push --force-with-lease=refs/heads/feature/x:{raw} mine "
+                          "refs/heads/feature/x:refs/heads/feature/x", lines)
+            self.assertIn(f"  keep it:       git push mine refs/tags/{TAG}", lines)
+            self.assertIn("  note: mine/feature/x still has the raw history; the push above replaces it", lines)
+
+    def test_push_uses_the_remote_branch_and_pins_the_lease(self):  # Covers: R18, E23, E24 (followups-guard-tidy)
+        push_lines = lambda lines: [l for l in lines if l.startswith("  push (yours):")]
+        # E23: (name, config, push remote, remote branch); no remote-tracking ref, so a plain push and no note
+        cases = [
+            ("merge names another branch", [("branch.feature/x.remote", "origin"),
+                                            ("branch.feature/x.merge", "refs/heads/other")], "origin", "other"),
+            ("the push remote is not the upstream remote", [("branch.feature/x.remote", "origin"),
+                                                            ("branch.feature/x.merge", "refs/heads/other"),
+                                                            ("branch.feature/x.pushRemote", "fork")],
+             "fork", "feature/x"),
+            ("merge is not a branch", [("branch.feature/x.remote", "origin"),
+                                       ("branch.feature/x.merge", "refs/tags/v1")], "origin", "feature/x"),
+            ("merge unset", [("branch.feature/x.remote", "origin")], "origin", "feature/x"),
+            ("merge has no name after refs/heads/", [("branch.feature/x.remote", "origin"),
+                                                     ("branch.feature/x.merge", "refs/heads/")], "origin", "feature/x"),
+            ("remote.pushDefault is the upstream remote", [("remote.pushDefault", "origin"),
+                                                           ("branch.feature/x.remote", "origin"),
+                                                           ("branch.feature/x.merge", "refs/heads/other")],
+             "origin", "other"),
+        ]
+        for name, config, remote, rb in cases:
+            with self.subTest(name), TidyRepo() as repo:
+                standard(repo)
+                for key, value in config:
+                    repo.git("config", key, value)
+                lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+                self.assertEqual(push_lines(lines),
+                                 [f"  push (yours):  git push {remote} refs/heads/feature/x:refs/heads/{rb}"])
+                self.assertFalse(any(l.startswith("  note:") for l in lines), lines)
+        # E24: refs/remotes/<remote>/<rb> exists: the lease is pinned to its full sha, and the note names it
+        with self.subTest("a remote-tracking ref for the remote branch"), TidyRepo() as repo:
+            standard(repo)
+            repo.git("config", "branch.feature/x.remote", "origin")
+            repo.git("config", "branch.feature/x.merge", "refs/heads/other")
+            repo.git("update-ref", "refs/remotes/origin/other", "main")
+            tracking = repo.sha("refs/remotes/origin/other")
+            lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+            self.assertEqual(push_lines(lines), [f"  push (yours):  git push --force-with-lease=refs/heads/other:"
+                                                 f"{tracking} origin refs/heads/feature/x:refs/heads/other"])
+            push = lines.index(push_lines(lines)[0])
+            self.assertEqual(lines[push + 1],
+                             "  note: origin/other still has the raw history; the push above replaces it")
+            self.assertEqual(repo.sha("refs/remotes/origin/other"), tracking)
+        with self.subTest("a remote-tracking ref only for the local branch name"), TidyRepo() as repo:
+            standard(repo)
+            repo.git("config", "branch.feature/x.remote", "origin")
+            repo.git("config", "branch.feature/x.merge", "refs/heads/other")
+            repo.git("update-ref", "refs/remotes/origin/feature/x", "HEAD")  # not the remote branch the push names
+            lines = self.assertTidied(repo.tidy("x")).stdout.splitlines()
+            self.assertEqual(push_lines(lines), ["  push (yours):  git push origin refs/heads/feature/x:refs/heads/other"])
+            self.assertFalse(any(l.startswith("  note:") for l in lines), lines)
+
+    def test_printed_commands_are_shell_quoted(self):  # Covers: R17, E22 (followups-guard-tidy)
+        slug, branch, remote = "a$b", "feature/a;b", "my fork"
+        tag = f"sdlc/{slug}/raw"
+        with TidyRepo(feature=branch) as repo:
+            standard(repo)
+            repo.git("config", f"branch.{branch}.pushRemote", remote)
+            # the preview's run-it line
+            out = repo.tidy(slug, "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            run_it = [l for l in out.stdout.splitlines() if l.startswith("  run it:")]
+            self.assertEqual(run_it, [f"  run it:        ~/.claude/bin/sdlc-tidy {q(slug)}"])
+            self.assertEqual(shlex.split(run_it[0][len("  run it:        "):]), ["~/.claude/bin/sdlc-tidy", slug])
+            # the summary
+            out = self.assertTidied(repo.tidy(slug))
+            b = repo.short(repo.merge_base())
+            lines = out.stdout.splitlines()
+            see = lines.index(next(l for l in lines if l.startswith("  see it again:  ")))
+            self.assertEqual(lines[see:], [
+                f"  see it again:  git log --graph --oneline --boundary {q(f'{b}..refs/heads/{branch}')} "
+                f"{q(f'{b}..refs/tags/{tag}')} --",
+                f"                 ~/.claude/bin/sdlc-tidy {q(slug)} --show",
+                f"  undo:          git reset --hard {q(f'refs/tags/{tag}')}",
+                f"  push (yours):  git push {q(remote)} {q(f'refs/heads/{branch}:refs/heads/{branch}')}",
+                "",
+                f"  raw tag:       could not check {remote}; {tag} may exist only in this clone",  # prose: unquoted
+                f"  keep it:       git push {q(remote)} {q(f'refs/tags/{tag}')}",
+                f"  drop it:       git tag -d {q(tag)}  # undo stops working after this",
+                f"  view trail:    git log --oneline {q(f'{b}..refs/tags/{tag}')} --",
+            ])
+            # every printed command, split as a shell would, gives exactly the intended arguments
+            words = lambda line: shlex.split(line[17:], comments=True)
+            see_again = words(lines[see])
+            view_trail = words(lines[see + 8])
+            self.assertEqual(see_again, ["git", "log", "--graph", "--oneline", "--boundary",
+                                         f"{b}..refs/heads/{branch}", f"{b}..refs/tags/{tag}", "--"])
+            self.assertEqual(words(lines[see + 1]), ["~/.claude/bin/sdlc-tidy", slug, "--show"])
+            self.assertEqual(words(lines[see + 2]), ["git", "reset", "--hard", f"refs/tags/{tag}"])
+            self.assertEqual(words(lines[see + 3]), ["git", "push", remote, f"refs/heads/{branch}:refs/heads/{branch}"])
+            self.assertEqual(words(lines[see + 6]), ["git", "push", remote, f"refs/tags/{tag}"])
+            self.assertEqual(words(lines[see + 7]), ["git", "tag", "-d", tag])
+            self.assertEqual(view_trail, ["git", "log", "--oneline", f"{b}..refs/tags/{tag}", "--"])
+            for cmd in (see_again, view_trail):  # the read-only ones run without error
+                ran = subprocess.run(cmd, cwd=repo.dir, capture_output=True, text=True, env=ENV, timeout=60)
+                self.assertEqual(ran.returncode, 0, f"{cmd}: {ran.stderr}")
+                self.assertTrue(ran.stdout.strip(), cmd)
+            # the after-view quotes the same way
+            out = repo.tidy(slug, "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            lines = out.stdout.splitlines()
+            self.assertIn(f"                 ~/.claude/bin/sdlc-tidy {q(slug)} --show", lines)
+            self.assertIn(f"  raw tag:       not checked (--show stays offline); {tag} may exist only in this clone",
+                          lines)
+            self.assertIn(f"  keep it:       git push {q(remote)} {q(f'refs/tags/{tag}')}", lines)
+
+    def test_printed_path_follows_claude_config_dir(self):  # Covers: R19, E25 (followups-guard-tidy)
+        cases = ((None, "~/.claude/bin/sdlc-tidy"), ("", "~/.claude/bin/sdlc-tidy"),
+                 ("/home/u/.config/claude", "/home/u/.config/claude/bin/sdlc-tidy"), ("/x/", "/x/bin/sdlc-tidy"),
+                 ("/a b/cfg", "'/a b/cfg/bin/sdlc-tidy'"), ("cfg", "cfg/bin/sdlc-tidy"))
+        for value, printed in cases:
+            with self.subTest(CLAUDE_CONFIG_DIR=value), TidyRepo() as repo:
+                standard(repo)
+                env = {} if value is None else {"CLAUDE_CONFIG_DIR": value}
+                out = repo.tidy("x", "--show", env=env)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn(f"  run it:        {printed} x", out.stdout.splitlines())
+                out = self.assertTidied(repo.tidy("x", env=env))
+                see_again = f"                 {printed} x --show"
+                self.assertIn(see_again, out.stdout.splitlines())
+                if " " not in printed:  # a path made of the guard's --show characters passes its show_run
+                    self.assertTrue(guard_show_run(see_again.strip()), see_again.strip())
 
     def test_branch_named_like_a_path(self):  # Covers: R28, R18, R19, E30
         with TidyRepo() as repo:
@@ -1343,6 +1651,200 @@ class Show(TidyCase):
                     self.assertEqual(repo.leftover_temp_dirs(), [])
 
 
+class RemoteCheck(TidyCase):
+    """followups-guard-tidy R15, R16: one read-only `git ls-remote` of the push remote after a successful tidy.
+
+    Remotes are local bare repositories; a broken or hanging server is a remote.<name>.uploadpack script (R23).
+    """
+
+    def assertMoved(self, repo, raw, out=None):
+        """The refs moved as for any tidy; the check never refused, warned or changed the exit code (R15)."""
+        if out is not None:
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertNotIn("sdlc-tidy: warning", out.stderr)
+            self.assertNotIn("refused", out.stderr)
+        self.assertEqual(repo.sha("refs/tags/" + TAG), raw)
+        self.assertNotEqual(repo.sha("refs/heads/feature/x"), raw)
+        self.assertEqual(len(repo.commits("main..feature/x")), 4)
+
+    def test_local_only_tag_prints_the_block(self):  # Covers: R15, R16, R23, E20
+        with TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            remote = bare_remote(repo)  # origin, with feature/x pushed by name: refs/remotes/origin/feature/x exists
+            bare_git(remote, "update-ref", "refs/tags/a/refs/tags/sdlc/x/raw", raw)  # E20: ls-remote matches tails
+            remote_before = remote_refs(remote)
+            out = self.assertTidied(repo.tidy("x"))
+            base = repo.short(repo.merge_base())
+            lines = out.stdout.splitlines()
+            self.assertEqual(lines[-7:], [
+                f"  push (yours):  git push --force-with-lease=refs/heads/feature/x:{raw} origin "
+                "refs/heads/feature/x:refs/heads/feature/x",
+                "  note: origin/feature/x still has the raw history; the push above replaces it",
+            ] + raw_tag_block(f"{TAG} exists only in this clone", "origin", base))
+            self.assertIn(CHECKING.format("origin", TAG), out.stderr.splitlines())
+            self.assertNotIn("refs/tags/a/", out.stdout + out.stderr)  # nothing from the remote's output
+            self.assertEqual(remote_refs(remote), remote_before)
+            self.assertMoved(repo, raw, out)
+
+    def test_tag_on_the_remote_prints_no_block(self):  # Covers: R15, R16, E21
+        for tracking in (True, False):
+            with self.subTest(remote_tracking_ref=tracking), TidyRepo() as repo:
+                standard(repo)
+                raw = repo.sha("HEAD")
+                remote = bare_remote(repo)
+                bare_git(remote, "update-ref", f"refs/tags/{TAG}", raw)  # the remote has the raw tag already
+                if not tracking:
+                    repo.git("update-ref", "-d", "refs/remotes/origin/feature/x")
+                out = self.assertTidied(repo.tidy("x"))
+                lines = out.stdout.splitlines()
+                self.assertIn(CHECKING.format("origin", TAG), out.stderr.splitlines())
+                for label in ("raw tag:", "keep it:", "drop it:", "view trail:"):
+                    self.assertNotIn(label, out.stdout)
+                if tracking:  # the summary ends with the note
+                    self.assertEqual(lines[-2:], [
+                        f"  push (yours):  git push --force-with-lease=refs/heads/feature/x:{raw} origin "
+                        "refs/heads/feature/x:refs/heads/feature/x",
+                        "  note: origin/feature/x still has the raw history; the push above replaces it"])
+                else:  # or with the push line
+                    self.assertEqual(lines[-1], "  push (yours):  git push origin refs/heads/feature/x:refs/heads/feature/x")
+                self.assertMoved(repo, raw, out)
+
+    def test_remote_with_a_different_tag_is_named(self):  # Covers: R15, R16, E28
+        with TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            remote = bare_remote(repo, "up", push=("main:refs/heads/main", "HEAD:refs/heads/feature/x"))
+            repo.git("config", "remote.pushDefault", "up")  # so `up` is the push remote
+            main = repo.sha("main")
+            bare_git(remote, "update-ref", f"refs/tags/{TAG}", main)  # a different object of the same name
+            remote_before = remote_refs(remote)
+            out = self.assertTidied(repo.tidy("x"))
+            base = repo.short(repo.merge_base())
+            lines = out.stdout.splitlines()
+            self.assertIn(f"  raw tag:       up has a different {TAG} ({main[:7]})", lines)
+            self.assertEqual(lines[-5:], raw_tag_block(f"up has a different {TAG} ({main[:7]})", "up", base))
+            self.assertIn(CHECKING.format("up", TAG), out.stderr.splitlines())
+            self.assertNotIn(main, out.stdout + out.stderr)  # only its first 7 hex digits
+            self.assertEqual(remote_refs(remote), remote_before)
+            self.assertEqual(bare_git(remote, "rev-parse", f"refs/tags/{TAG}"), main)
+            self.assertMoved(repo, raw, out)
+
+    def test_unreachable_or_broken_remote_cannot_be_checked(self):  # Covers: R15, R16, R23, E19
+        status = f"could not check origin; {TAG} may exist only in this clone"
+        with self.subTest("no remote configured"), TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            out = self.assertTidied(repo.tidy("x"))
+            self.assertEqual(out.stdout.splitlines()[-5:], raw_tag_block(status, "origin", repo.short(repo.merge_base())))
+            self.assertIn(CHECKING.format("origin", TAG), out.stderr.splitlines())
+            self.assertMoved(repo, raw, out)
+        with self.subTest("an upload-pack that prints garbage"), TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            bare_remote(repo)
+            garbage = shell_script(repo, "garbage", r"printf 'zzzz\033[31mhostile\n'")
+            repo.git("config", "remote.origin.uploadpack", garbage)
+            out = self.assertTidied(repo.tidy("x"))
+            self.assertEqual(out.stdout.splitlines()[-5:], raw_tag_block(status, "origin", repo.short(repo.merge_base())))
+            for stream in (out.stdout, out.stderr):  # E20: the remote's output never appears
+                self.assertNotIn("hostile", stream)
+                self.assertNotIn("\x1b", stream)
+                self.assertNotIn("zzzz", stream)
+            self.assertMoved(repo, raw, out)
+        with self.subTest("an upload-pack that fails, run without a terminal"), TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            bare_remote(repo)
+            seen = os.path.join(repo.tmp, "seen")
+            failing = shell_script(repo, "failing",
+                                   f"{{ printf 'prompt=%s\\n' \"${{GIT_TERMINAL_PROMPT-unset}}\"; "
+                                   f"printf 'sid=%s\\n' \"$(ps -o sid= -p $$ 2>/dev/null | tr -d ' ')\"; }} "
+                                   f"> {q(seen)}; echo boom >&2; exit 1")
+            repo.git("config", "remote.origin.uploadpack", failing)
+            out = self.assertTidied(repo.tidy("x"))
+            self.assertEqual(out.stdout.splitlines()[-5:], raw_tag_block(status, "origin", repo.short(repo.merge_base())))
+            self.assertNotIn("boom", out.stdout + out.stderr)  # its stderr is discarded
+            self.assertTrue(os.path.exists(seen), "the remote was never asked")
+            with open(seen, encoding="utf-8") as f:
+                facts = dict(line.split("=", 1) for line in f.read().splitlines())
+            self.assertEqual(facts["prompt"], "0")  # GIT_TERMINAL_PROMPT=0
+            if facts["sid"]:  # its own session: not the test's (ps may be missing)
+                self.assertNotEqual(int(facts["sid"]), os.getsid(0))
+            self.assertMoved(repo, raw, out)
+
+    def test_hanging_remote_gives_up_after_10_seconds(self):  # Covers: R15, E19
+        with TidyRepo() as repo:
+            standard(repo)
+            raw = repo.sha("HEAD")
+            bare_remote(repo)
+            marker, pidfile = os.path.join(repo.tmp, "asked"), os.path.join(repo.tmp, "pid")
+            hang = shell_script(repo, "hang", f"touch {q(marker)}; sleep 60 & echo $! > {q(pidfile)}; wait")
+            repo.git("config", "remote.origin.uploadpack", hang)
+            start = time.monotonic()
+            out = repo.tidy("x", timeout=60)
+            elapsed = time.monotonic() - start
+            self.assertTidied(out)
+            self.assertTrue(os.path.exists(marker), "the remote was never asked")
+            self.assertGreaterEqual(elapsed, 9.5, "sdlc-tidy gave up before 10 s")
+            self.assertLess(elapsed, 30)
+            status = f"could not check origin; {TAG} may exist only in this clone"
+            self.assertEqual(out.stdout.splitlines()[-5:], raw_tag_block(status, "origin", repo.short(repo.merge_base())))
+            with open(pidfile) as f:
+                pid = int(f.read())
+            self.assertTrue(wait_gone(pid), "the hanging upload-pack's process group was not killed")
+            self.assertMoved(repo, raw, out)
+
+    def test_show_and_refusals_never_touch_the_network(self):  # Covers: R15, R16, E26
+        def hanging_remote(repo):
+            bare_remote(repo)
+            marker = os.path.join(repo.tmp, "asked")
+            hang = shell_script(repo, "hang", f"touch {q(marker)}; sleep 60 & wait")
+            repo.git("config", "remote.origin.uploadpack", hang)
+            return marker
+
+        def run_offline(repo, marker, *args):
+            start = time.monotonic()
+            out = repo.tidy(*args, timeout=60)
+            self.assertLess(time.monotonic() - start, 5, f"{args}: took too long")
+            self.assertFalse(os.path.exists(marker), f"{args}: the remote was asked")
+            self.assertNotIn("sdlc-tidy: checking whether", out.stderr)
+            return out
+
+        with self.subTest("--show (preview)"), TidyRepo() as repo:
+            standard(repo)
+            marker = hanging_remote(repo)
+            out = run_offline(repo, marker, "x", "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.splitlines()[0], "sdlc-tidy: preview for feature/x; nothing changed")
+        with self.subTest("--show (after-view)"), TidyRepo() as repo:
+            standard(repo)
+            self.assertTidied(repo.tidy("x"))  # no remote yet: the check fails at once
+            marker = hanging_remote(repo)
+            out = run_offline(repo, marker, "x", "--show")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            lines = out.stdout.splitlines()
+            self.assertEqual(lines[0], f"sdlc-tidy: feature/x next to {TAG}; nothing changed")
+            self.assertEqual(lines[-5:], raw_tag_block(f"not checked (--show stays offline); {TAG} may exist only in "
+                                                       "this clone", "origin", repo.short(repo.merge_base())))
+        with self.subTest("a refusal (M10, dirty tree)"), TidyRepo() as repo:
+            standard(repo)
+            marker = hanging_remote(repo)
+            repo.write({"untracked.txt": "u\n"})
+            before = repo.before()
+            self.assertRefused(run_offline(repo, marker, "x"), "working tree is not clean", repo, before)
+        with self.subTest("a refusal (M23, failing tests)"), TidyRepo() as repo:
+            standard(repo)
+            marker = hanging_remote(repo)
+            before = repo.before()
+            self.assertRefused(run_offline(repo, marker, "x", "--test-cmd", "exit 1"), "tests failed", repo, before)
+        with self.subTest("nothing to tidy"), TidyRepo() as repo:
+            standard(repo, fixups=False)
+            marker = hanging_remote(repo)
+            for args in (["x"], ["x", "--show"]):
+                self.assertNothingToTidy(run_offline(repo, marker, *args), repo)
+
+
 def section(text, heading):
     """The text under a Markdown heading, up to the next heading of the same or a higher level."""
     level = len(heading) - len(heading.lstrip("#"))
@@ -1362,7 +1864,7 @@ class Docs(unittest.TestCase):
         with open(os.path.join(ROOT, name), encoding="utf-8") as f:
             return f.read()
 
-    def test_pipeline_has_the_tidy_step(self):  # Covers: R23
+    def test_pipeline_has_the_tidy_step(self):  # Covers: R23; followups-guard-tidy R13
         text = self.read("PIPELINE.md")
         feature = section(text, "### Feature pipeline")
         self.assertIn("~/.claude/bin/sdlc-tidy <feature-slug> --show", feature)
@@ -1370,6 +1872,27 @@ class Docs(unittest.TestCase):
         self.assertTrue(run, "the feature pipeline has no tidy run (only --show)")
         self.assertLess(feature.index("GATE 3"), run.start(), "the tidy step must come after gate 3")
         self.assertIn("the tidy as in feature step 8", section(text, "### Bug pipeline"))
+        self.assertIn("Never run the push, keep or drop commands it prints", feature)  # followups-guard-tidy R13
+
+    def test_this_repo_has_a_test_command(self):  # Covers: R14 (followups-guard-tidy)
+        with open(os.path.join(ROOT, ".sdlc", "test-cmd"), "rb") as f:
+            self.assertEqual(f.read(), b"python3 -m unittest discover -s tests\n")
+
+    def test_readme_describes_the_network_check_and_push(self):  # Covers: R22 (followups-guard-tidy)
+        tidy = section(self.read("README.md"), "## Tidy the history")
+        for phrase in ("no network command except one read-only `git ls-remote` at the end of a successful tidy",
+                       "`--show` and refusals never touch the network",
+                       "pins the lease to the remote-tracking commit",
+                       "`$CLAUDE_CONFIG_DIR/bin/sdlc-tidy`",
+                       "undo stops working",
+                       "the remote has a different tag of that name",
+                       "keep it: git push origin refs/tags/sdlc/x/raw",
+                       "drop it: git tag -d sdlc/x/raw # undo stops working after this",
+                       # Design, "README.md, Part B": the example's raw-tag line and the refusal sentence
+                       "raw tag: sdlc/x/raw exists only in this clone",
+                       "`.sdlc/test-cmd` or `.sdlc/test-paths` cannot be used"):
+            self.assertIn(phrase, tidy)
+        self.assertNotIn("git push --force-with-lease origin refs/heads/feature/x", tidy)
 
     def test_readme_describes_the_tidy(self):  # Covers: R24
         text = self.read("README.md")
