@@ -23,13 +23,30 @@ def decision(out):
     return json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"]
 
 
+def reason(out):
+    if not out.stdout.strip():
+        return None
+    return json.loads(out.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+# Rule 5 (docs/specs/commit-ownership.md, R6): the reason every governed agent gets for a commit.
+COMMIT_REASON = ("{} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
+                 "Leave your changes in the working tree and report.")
+# Every sdlc agent that rule 5 governs: all but sdlc-api-contract (an exact name, so sdlc-api-contract-x is governed).
+GOVERNED = ("sdlc-analyst", "sdlc-spec-writer", "sdlc-test-writer", "sdlc-implementer", "sdlc-reviewer",
+            "sdlc-doc-writer", "sdlc-debugger", "sdlc-test-architect", "sdlc-other", "sdlc-api-contract-x")
+# commit-ownership R23: no global identity, no global or system git config, nothing from the caller's GIT_* variables.
+GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+GIT_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+
 class GitRepo:
     def __init__(self, branch):
         self.dir = tempfile.TemporaryDirectory()
         git = ["git", "-C", self.dir.name]
-        subprocess.run(git + ["init", "-q", "-b", branch], check=True)
+        subprocess.run(git + ["init", "-q", "-b", branch], check=True, env=GIT_ENV)
         subprocess.run(git + ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"],
-                       check=True)
+                       check=True, env=GIT_ENV)
 
     def __enter__(self):
         return self.dir.name
@@ -42,6 +59,10 @@ class GuardBash(unittest.TestCase):
     def bash(self, command, agent="sdlc-implementer", cwd=None, env=None):
         payload = {"agent_type": agent, "tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or ROOT}
         return decision(run(GUARD, payload, dict({"CLAUDE_PROJECT_DIR": cwd or ROOT}, **(env or {}))))
+
+    def bash_reason(self, command, agent="sdlc-implementer", cwd=None, env=None):
+        payload = {"agent_type": agent, "tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or ROOT}
+        return reason(run(GUARD, payload, dict({"CLAUDE_PROJECT_DIR": cwd or ROOT}, **(env or {}))))
 
     def test_push_is_denied_for_every_sdlc_agent(self):
         for agent in ("sdlc-implementer", "sdlc-reviewer", "sdlc-debugger", "sdlc-doc-writer"):
@@ -60,17 +81,76 @@ class GuardBash(unittest.TestCase):
         self.assertIsNone(self.bash("git push", agent=""))
         self.assertIsNone(self.bash("git push", agent="Explore"))
 
-    def test_commit_on_main_is_denied(self):
-        with GitRepo("main") as repo:
-            self.assertEqual(self.bash("git commit -m x", cwd=repo), "deny")
+    def test_commit_on_main_is_denied(self):  # Covers: R7, E14, E15 (commit-ownership)
+        # Rule 2 comes before rule 5, and it still applies to sdlc-api-contract.
+        for branch in ("main", "master"):
+            with GitRepo(branch) as repo:
+                for agent in ("sdlc-implementer", "sdlc-api-contract"):
+                    self.assertEqual(self.bash("git commit -m x", agent, cwd=repo), "deny", f"{agent} on {branch}")
+                    self.assertEqual(self.bash_reason("git commit -m x", agent, cwd=repo),
+                                     f"{agent} may not commit on {branch}. Stop and report: work happens on a "
+                                     "feature branch.", f"{agent} on {branch}")
 
-    def test_commit_on_a_feature_branch_passes(self):
+    # Rule 5 (docs/specs/commit-ownership.md, R6-R8): only sdlc-api-contract may commit. Every test runs in a
+    # throwaway repo on a feature branch, never the repo root, whose checkout may be on main in CI (rule 2).
+    COMMITS = ("git commit -m x", "git commit --fixup=abc123", "git commit -a -m x", "git -C /x commit -m x",
+               "git -c user.name=t commit -m x", "cd x && git commit -m y", 'bash -c "git commit -m x"',
+               "git commit --amend --no-edit", "git commit-tree HEAD^{tree}")
+
+    def test_commit_is_denied_for_every_governed_agent(self):  # Covers: R6, E16, E17 (commit-ownership)
         with GitRepo("feature/x") as repo:
-            self.assertIsNone(self.bash("git commit -m x", cwd=repo))
+            for agent in GOVERNED:
+                for command in self.COMMITS:
+                    self.assertEqual(self.bash(command, agent, cwd=repo), "deny", f"{agent}: {command!r}")
+                    self.assertEqual(self.bash_reason(command, agent, cwd=repo), COMMIT_REASON.format(agent),
+                                     f"{agent}: {command!r}")
+
+    def test_api_contract_may_commit_on_a_feature_branch(self):  # Covers: R5, R8, E14 (commit-ownership)
+        with GitRepo("feature/x") as repo:
+            for command in self.COMMITS:
+                self.assertIsNone(self.bash(command, "sdlc-api-contract", cwd=repo), command)
+
+    def test_main_session_and_other_agents_may_commit(self):  # Covers: R8, E16 (commit-ownership)
+        with GitRepo("feature/x") as repo:
+            for agent in ("", "Explore"):
+                self.assertIsNone(self.bash("git commit -m x", agent, cwd=repo), repr(agent))
+
+    def test_commit_reason_comes_before_rule_4(self):  # Covers: R7, E13, E14 (commit-ownership)
+        commands = ('git commit -m "Add pull-to-refresh"', 'git commit -m "Guard: deny git rebase for sdlc agents"')
+        with GitRepo("feature/x") as repo:
+            for command in commands:
+                for agent in GOVERNED:
+                    self.assertEqual(self.bash_reason(command, agent, cwd=repo), COMMIT_REASON.format(agent),
+                                     f"{agent}: {command!r}")
+                # sdlc-api-contract is not governed by rule 5, so rule 4 still denies it (unchanged).
+                self.assertEqual(self.bash(command, "sdlc-api-contract", cwd=repo), "deny", command)
+                self.assertTrue(self.bash_reason(command, "sdlc-api-contract", cwd=repo).startswith(
+                    "sdlc-api-contract may not rebase, pull, or run sdlc-tidy"), command)
+
+    def test_staging_reading_and_mentions_pass_rule_5(self):  # Covers: R6, E17 (commit-ownership)
+        commands = ("git add -- x.py", "git reset HEAD x.py", "git status", "git show HEAD",
+                    "git worktree add --detach ../w main", 'grep -n "git commit" PIPELINE.md', "echo git commit",
+                    'git log --oneline --grep "git commit"', 'cat README.md | grep "git commit"')
+        with GitRepo("feature/x") as repo:
+            for agent in GOVERNED:
+                for command in commands:
+                    self.assertIsNone(self.bash(command, agent, cwd=repo), f"{agent}: {command!r}")
+
+    def test_commit_chained_with_read_only_commands_is_denied(self):  # Covers: R6, E17 (commit-ownership)
+        commands = ("grep x README.md && git commit -m y", "git commit -m x | cat", 'echo "$(git commit -m x)"',
+                    "cat f; git commit -m x")
+        with GitRepo("feature/x") as repo:
+            for agent in GOVERNED:
+                for command in commands:
+                    self.assertEqual(self.bash(command, agent, cwd=repo), "deny", f"{agent}: {command!r}")
+                    self.assertEqual(self.bash_reason(command, agent, cwd=repo), COMMIT_REASON.format(agent),
+                                     f"{agent}: {command!r}")
 
     # Rule 4 (docs/specs/tidy-history.md, R21 as of Amendment 2): a strict word rule. A command that mentions rebase,
     # sdlc-tidy or git ... pull is denied unless it is a plain read-only use or a plain `sdlc-tidy <slug> --show` run.
-    SDLC_AGENTS = ("sdlc-implementer", "sdlc-reviewer", "sdlc-debugger", "sdlc-doc-writer", "sdlc-test-writer")
+    # commit-ownership (R7, E14): sdlc-api-contract too, the one agent that may commit, so rule 4 is checked for it.
+    SDLC_AGENTS = ("sdlc-implementer", "sdlc-reviewer", "sdlc-debugger", "sdlc-doc-writer", "sdlc-test-writer",
+                   "sdlc-api-contract")
 
     def assertDenied(self, commands, cwd=None):
         for command in commands:
@@ -114,7 +194,7 @@ class GuardBash(unittest.TestCase):
             "~/.claude/bin/sdlc-tidy x --show --base main", "bin/sdlc-tidy x --show --allow-mixed --base origin/main",
             "/home/u/.claude/bin/sdlc-tidy tidy-history --show"))
 
-    def test_read_only_uses_pass(self):  # Covers: R21
+    def test_read_only_uses_pass(self):  # Covers: R21; commit-ownership R7, R23 (a plain commit is now a rule-5 case)
         with GitRepo("feature/x") as repo:  # a feature branch, so rule 2 (commit on main) stays out of the way
             self.assertNoDecision((
                 # read-only uses of a mentioned word
@@ -126,11 +206,13 @@ class GuardBash(unittest.TestCase):
                 r"printf '%s\n' 'git rebase main'", "wc -l bin/sdlc-tidy; head -5 bin/sdlc-tidy",
                 "test -x bin/sdlc-tidy && echo ok", "git log --oneline --grep pull",
                 # no trigger at all
-                "python3 -m unittest discover -s tests", "git status", 'git commit -m "Fix the parser"',
+                "python3 -m unittest discover -s tests", "git status",
                 "echo 'unterminated", "git stash push -m wip", "npm test", "gh pr view 3"), cwd=repo)
 
-    def test_mentions_outside_read_only_uses_are_denied(self):  # Covers: R21, E27 (over-blocking is intended)
-        with GitRepo("feature/x") as repo:  # a feature branch, so only rule 4 can deny the commits
+    # Covers: R21, E27 (over-blocking is intended); commit-ownership R7, E14: for sdlc-api-contract, rule 4 is what
+    # denies the three commits below (rule 5 does for the others).
+    def test_mentions_outside_read_only_uses_are_denied(self):
+        with GitRepo("feature/x") as repo:  # a feature branch, so rule 2 (commit on main) stays out of the way
             self.assertDenied((
                 'git commit -m "Guard: deny git rebase for sdlc agents"',
                 'git commit -m "sdlc-tidy: refuse a slug that starts with -"',

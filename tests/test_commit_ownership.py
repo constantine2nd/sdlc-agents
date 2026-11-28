@@ -1,0 +1,275 @@
+"""Tests for commit ownership (spec: docs/specs/commit-ownership.md). Run: python3 -m unittest discover -s tests"""
+import os
+import re
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:  # discover -s tests puts tests/ on sys.path; `-m unittest tests.test_commit_ownership` does not
+    sys.path.insert(0, HERE)
+from test_tidy import TidyRepo, ENV  # noqa: E402  (helpers only, no TestCase classes)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+STAGE_AGENTS = ("sdlc-test-writer", "sdlc-implementer", "sdlc-doc-writer", "sdlc-debugger")
+# The rule bullet (Design, "Agent files"), whitespace collapsed.
+RULE = ("- **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the "
+        "working tree, and list every file you changed in your report.")
+UNCOMMITTED = "(left uncommitted; the orchestrator commits them)"
+GROUND_RULES = "## Ground rules (shared by all sdlc- agents)"
+RULES = "## Rules"
+PROCESS = "## Process"
+FINAL_REPORT = "## Final report (your reply)"
+STEP_REPORT = "### Step report (your reply after each step, instead of the Final report)"
+GROUND_RULE_LINE = "- Never push, never open PRs, never commit to main."
+
+# Prose test patterns (Design, R2): a list item that starts with "Commit", "one commit", "commit on/the/it/them/your".
+COMMIT_INSTRUCTIONS = (
+    re.compile(r"^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?commit\b", re.I),
+    re.compile(r"\bone commit\b", re.I),
+    re.compile(r"\bcommit (?:on|the|it|them|your)\b", re.I),
+)
+
+# R14: the stage-commit lookup, exactly as PIPELINE.md must give it.
+LOOKUP = (r"git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<prefix>: <slug>' "
+          r"'$2 == want { print $1 }'")
+LOOKUP_RE = re.compile(r"`(git log --format='%H%x09%s' <base>\.\.HEAD -- \| awk [^`\n]*)`")
+
+
+def read(name):
+    with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def collapse(text):
+    return " ".join(text.split())
+
+
+def section(text, heading):
+    """The text under a Markdown heading, up to the next heading of the same or a higher level."""
+    level = len(heading) - len(heading.lstrip("#"))
+    lines = text.splitlines()
+    start = lines.index(heading)
+    out = []
+    for line in lines[start + 1:]:
+        m = re.match(r"(#+) ", line)
+        if m and len(m.group(1)) <= level:
+            break
+        out.append(line)
+    return " ".join(" ".join(out).split())  # whitespace collapsed, so wrapped lines still match
+
+
+def agent(name):
+    return read(os.path.join("agents", name + ".md"))
+
+
+def lookup_commands():
+    return LOOKUP_RE.findall(read("PIPELINE.md"))
+
+
+class AgentFiles(unittest.TestCase):
+    def test_stage_agents_have_the_rule(self):  # Covers: R1, E11
+        for name in STAGE_AGENTS:
+            with self.subTest(agent=name):
+                text = agent(name)
+                self.assertEqual(collapse(text).count(RULE), 1, f"{name}: the rule bullet must appear exactly once")
+                heading = GROUND_RULES if name == "sdlc-debugger" else RULES
+                self.assertIn(heading, text.splitlines(), name)
+                self.assertIn(RULE, section(text, heading), f"{name}: the rule bullet must be under {heading!r}")
+
+    def test_stage_agents_are_not_told_to_commit(self):  # Covers: R2
+        for name in STAGE_AGENTS:
+            with self.subTest(agent=name):
+                text = agent(name)
+                for number, line in enumerate(text.splitlines(), 1):
+                    for pattern in COMMIT_INSTRUCTIONS:
+                        self.assertIsNone(pattern.search(line), f"agents/{name}.md:{number} tells the agent to "
+                                                                f"commit: {line.strip()!r}")
+                self.assertIn(GROUND_RULE_LINE, collapse(text), f"{name}: the ground-rule line must stay")
+
+    def test_reports_say_the_changes_are_left_uncommitted(self):  # Covers: R3, E11
+        for name in STAGE_AGENTS:
+            with self.subTest(agent=name):
+                text = agent(name)
+                self.assertIn(FINAL_REPORT, text.splitlines(), name)
+                self.assertIn(UNCOMMITTED, section(text, FINAL_REPORT), f"{name}: final report")
+        text = agent("sdlc-debugger")
+        self.assertIn(STEP_REPORT, text.splitlines())
+        self.assertIn(UNCOMMITTED, section(text, STEP_REPORT), "sdlc-debugger: step report")
+
+    def test_debugger_hands_over_instead_of_committing(self):  # Covers: R4
+        text = agent("sdlc-debugger")
+        process = section(text, PROCESS)
+        for phrase in ("8. **Hand over.** Change nothing.", "regression-test files (step 4)", "fix files (step 5)",
+                       "The orchestrator commits the test first, then the fix."):
+            self.assertIn(phrase, process)
+        self.assertNotIn("8. **Commit**", process)
+        self.assertIn("none for steps 1–3, 7 and 8", section(text, STEP_REPORT))
+
+    def test_api_contract_still_commits(self):  # Covers: R5
+        text = agent("sdlc-api-contract")
+        self.assertIn("7. **Commit** on the current branch", text)
+        self.assertNotIn(RULE, collapse(text))
+
+
+class Pipeline(unittest.TestCase):
+    def assertAfter(self, text, phrase, anchor):
+        self.assertIn(anchor, text)
+        self.assertNotEqual(text.find(phrase, text.index(anchor)), -1, f"{phrase!r} must come after {anchor!r}")
+
+    def assertBefore(self, text, phrase, anchor):
+        self.assertIn(phrase, text)
+        self.assertIn(anchor, text)
+        self.assertLess(text.index(phrase), text.index(anchor), f"{phrase!r} must come before {anchor!r}")
+
+    # Covers: R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, E1, E2, E4, E5, E6, E8, E10, E12, E18, E19, E22, E23
+    def test_commits_section(self):
+        text = read("PIPELINE.md")
+        lines = text.splitlines()
+        self.assertTrue("### Commits" in lines, "PIPELINE.md has no '### Commits' section")
+        commits = section(text, "### Commits")
+        for phrase in (
+                "`spec: <slug>`", "`tests: <slug>`", "`feat: <slug>`", "`fix: <slug>`", "`docs: <slug>`",  # R9
+                "with a fixed subject and no body",  # R9
+                "letters, digits, `.`, `_` and `-`, stop and ask me for one",  # R9, E18
+                "Commit a stage when the pipeline moves past it",  # R10
+                "leave that work uncommitted",  # R10, E23
+                "never an empty one",  # R10, E1, E2
+                "Never `git add -A`, `git add .` or `git commit -a`",  # R11
+                "lists exactly the files the agent's report lists",  # R12, E5
+                "HEAD is still the commit you made last",  # R12, E6
+                "never rewrite or drop a commit you didn't make",  # R12, E6
+                "`git commit --fixup=<hash>`",  # R13
+                "a spec update",  # R13, E8
+                "A role's first change is always its stage commit",  # R13, E1
+                "None or more than one: stop and show me",  # R14, E4
+                "makes the later fold conflict",  # R15, E19
+                "Commit it as one fixup only if I say so",  # R16, E22
+                "`--allow-mixed`",  # R16, E22
+                "~/.claude/bin/sdlc-tidy <slug> --show",  # R17
+                "never use `--no-verify`",  # R18, E12
+                "the guard still denies it",  # R18, E10
+        ):
+            self.assertIn(phrase, commits)
+        found = lookup_commands()
+        self.assertEqual(found, [LOOKUP], "PIPELINE.md must give the lookup command (R14) exactly once, on one line")
+        self.assertIn(LOOKUP, commits)
+        self.assertIn("### Feature pipeline", lines)
+        self.assertLess(lines.index("### Commits"), lines.index("### Feature pipeline"),
+                        "'### Commits' must come before '### Feature pipeline'")
+
+    def test_feature_pipeline_commit_points(self):  # Covers: R10, R11, R13, R19, R21, E3, E7, E9
+        feature = section(read("PIPELINE.md"), "### Feature pipeline")
+        self.assertAfter(feature, "commit `spec: <feature-slug>`", "GATE 2")  # R10
+        self.assertAfter(feature, "then commit `tests: <feature-slug>`", "fail for the right reason")  # R10, E7
+        self.assertIn("commit `feat: <feature-slug>`", feature)  # R10
+        self.assertIn("with no file in both", feature)  # R11, E3
+        self.assertBefore(feature, "`git status --porcelain --untracked-files=all` prints nothing",
+                          "- sdlc-reviewer:")  # R19
+        self.assertIn("a fixup of `feat: <feature-slug>`", feature)  # R13
+        self.assertBefore(feature, "commit `docs: <feature-slug>`", "GATE 3")  # R10
+        self.assertAfter(feature, "`git log --oneline <base>..HEAD`", "GATE 3")  # R21
+        self.assertIn("outside the repository", feature)  # R21, E9
+        self.assertIn("each fixup folds into its own stage", feature)  # R21
+
+    def test_bug_pipeline_commit_points(self):  # Covers: R19, R20, E20, E21
+        bug = section(read("PIPELINE.md"), "### Bug pipeline")
+        for phrase in ("siblings, hand-over", "`tests: <slug>` once step 4 is done", "`fix: <slug>` once step 6 is done",
+                       "my go-ahead at a step gate", "or from the step-8 hand-over",
+                       "A file in both lists: stop and show me", "on a clean tree as in feature step 5",
+                       "test files of `tests: <slug>`", "the tidy as in feature step 8"):
+            self.assertIn(phrase, bug)
+        self.assertNotIn("siblings, commit", bug)
+
+    def test_throughout_names_an_agent_commit(self):  # Covers: R21, E6
+        self.assertIn("or an agent committed", section(read("PIPELINE.md"), "### Throughout"))
+
+
+class Readme(unittest.TestCase):
+    def test_readme_describes_commit_ownership(self):  # Covers: R22
+        text = read("README.md")
+        hooks = section(text, "## Hooks and run log")
+        for phrase in ("every sdlc agent except sdlc-api-contract", "git rebase", "--show"):
+            self.assertIn(phrase, hooks)
+        rules = section(text, "## Design rules")
+        for phrase in ("The agents never commit", "`feat: <slug>`", "`fix: <slug>`", "`git commit --fixup`",
+                       "a commit by any agent other than the one-off setup agent"):
+            self.assertIn(phrase, rules)
+        agents = section(text, "## The agents")
+        self.assertIn("siblings, hand-over", agents)
+        self.assertNotIn("siblings, commit", agents)
+        self.assertNotIn("until the agents stop committing", text)  # K1 removed
+        limits = section(text, "## What it does not do yet")
+        self.assertIn("`git --no-pager commit`", limits)
+        self.assertIn("(`git commit-tree` is)", limits)
+
+
+def run_lookup(repo, subject):
+    """Runs PIPELINE.md's lookup command (R14) for <subject> in the repo; returns the hashes it prints."""
+    found = lookup_commands()
+    if len(found) != 1:
+        raise AssertionError("lookup command not found in PIPELINE.md" if not found
+                             else f"{len(found)} lookup commands in PIPELINE.md, expected one")
+    template = found[0]
+    if "<base>" not in template or "<prefix>: <slug>" not in template:
+        raise AssertionError(f"the lookup command has no <base> or <prefix>: <slug> placeholder: {template!r}")
+    command = template.replace("<base>", "main").replace("<prefix>: <slug>", subject)
+    out = subprocess.run(["/bin/sh", "-c", command], cwd=repo.dir, capture_output=True, text=True, env=ENV,
+                         timeout=60)
+    if out.returncode != 0:
+        raise AssertionError(f"the lookup command failed ({out.returncode}): {out.stderr}")
+    return out.stdout.split()
+
+
+class Lookup(unittest.TestCase):
+    def test_documented_lookup_finds_exactly_the_stage_commit(self):  # Covers: R14, E4
+        with TidyRepo() as repo:
+            repo.commit({"docs/specs/x.md": "spec\n"}, "spec: x")
+            tests = repo.commit({"tests/test_x.py": "test\n"}, "tests: x")
+            repo.commit({"x.py": "impl\n"}, "feat: x-more\n\ntests: x")  # a body line equal to the subject
+            self.assertEqual(run_lookup(repo, "tests: x"), [tests])
+            repo.fixup(tests, {"tests/test_x.py": "test v2\n"})  # subject "fixup! tests: x"
+            self.assertEqual(run_lookup(repo, "tests: x"), [tests])
+            self.assertEqual(run_lookup(repo, "docs: x"), [])  # E4: none
+            second = repo.commit({"tests/test_y.py": "test\n"}, "tests: x")
+            self.assertEqual(sorted(run_lookup(repo, "tests: x")), sorted([tests, second]))  # E4: more than one
+
+
+class FixedSubjects(unittest.TestCase):
+    """R24: sdlc-tidy, unchanged, folds `git commit --fixup=<hash>` of the fixed-subject stage commits."""
+
+    def subjects(self, repo):
+        return repo.git("log", "--format=%s", "main..HEAD", "--").splitlines()
+
+    def test_tidy_folds_fixups_of_the_feature_subjects(self):  # Covers: R24, R9
+        with TidyRepo() as repo:
+            spec = repo.commit({"docs/specs/x.md": "spec v1\n"}, "spec: x")
+            tests = repo.commit({"tests/test_x.py": "test v1\n"}, "tests: x")
+            feat = repo.commit({"x.py": "impl v1\n"}, "feat: x")
+            repo.commit({"README.md": "readme v1\n"}, "docs: x")
+            repo.fixup(spec, {"docs/specs/x.md": "spec v2\n"})
+            repo.fixup(tests, {"tests/test_x.py": "test v2\n"})
+            repo.fixup(feat, {"x.py": "impl v2\n"})
+            out = repo.tidy("x")
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn("7 commits → 4", out.stdout)
+            self.assertEqual(self.subjects(repo), ["docs: x", "feat: x", "tests: x", "spec: x"])
+            self.assertEqual(repo.tree("HEAD"), repo.tree("refs/tags/sdlc/x/raw"))
+
+    def test_tidy_folds_fixups_of_the_bug_subjects(self):  # Covers: R24, R20
+        with TidyRepo() as repo:
+            tests = repo.commit({"tests/test_bug.py": "test v1\n"}, "tests: bug-1")
+            fix = repo.commit({"app.py": "fix v1\n"}, "fix: bug-1")
+            repo.commit({"README.md": "readme v1\n"}, "docs: bug-1")
+            repo.fixup(tests, {"tests/test_bug.py": "test v2\n"})
+            repo.fixup(fix, {"app.py": "fix v2\n"})
+            out = repo.tidy("bug-1")
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn("5 commits → 3", out.stdout)
+            self.assertEqual(self.subjects(repo), ["docs: bug-1", "fix: bug-1", "tests: bug-1"])
+            self.assertEqual(repo.tree("HEAD"), repo.tree("refs/tags/sdlc/bug-1/raw"))
+
+
+if __name__ == "__main__":
+    unittest.main()
