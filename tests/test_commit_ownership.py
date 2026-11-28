@@ -36,6 +36,26 @@ LOOKUP = (r"git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<
           r"'$2 == want { print $1 }'")
 LOOKUP_RE = re.compile(r"`(git log --format='%H%x09%s' <base>\.\.HEAD -- \| awk [^`\n]*)`")
 
+# Amendment 1 (R25, R26): every agent is told not to work around a guard denial.
+GUARD_RULE = ("- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; "
+              "stop and report the denial.")
+GUARD_RULE_READ = "- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around."
+GUARD_RULE_LINES = (GUARD_RULE, GUARD_RULE_READ)  # in this order, on adjacent lines
+GUARD_RULE_SECTION = {
+    "sdlc-analyst": "## Ground rules (shared by all sdlc- agents)",
+    "sdlc-spec-writer": "## Ground rules (shared by all sdlc- agents)",
+    "sdlc-reviewer": "## Ground rules (shared by all sdlc- agents)",
+    "sdlc-debugger": "## Ground rules (shared by all sdlc- agents)",
+    "sdlc-test-writer": "## Rules",
+    "sdlc-implementer": "## Rules",
+    "sdlc-doc-writer": "## Rules",
+    "sdlc-test-architect": "## Rules",
+    "sdlc-api-contract": "## Rules",
+}
+README_A1 = ("Every agent is also told not to rephrase, split or wrap a denied command to get past the guard; "
+             "Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the "
+             "backstops.")
+
 
 def read(name):
     with open(os.path.join(ROOT, name), encoding="utf-8") as f:
@@ -111,6 +131,25 @@ class AgentFiles(unittest.TestCase):
         text = agent("sdlc-api-contract")
         self.assertIn("7. **Commit** on the current branch", text)
         self.assertNotIn(RULE, collapse(text))
+
+    def test_every_agent_is_told_not_to_work_around_the_guard(self):  # Covers: R25, R5, E24, E25 (A1)
+        names = sorted(n[:-len(".md")] for n in os.listdir(os.path.join(ROOT, "agents")) if n.endswith(".md"))
+        self.assertEqual(names, sorted(GUARD_RULE_SECTION), "every agent file needs an entry in GUARD_RULE_SECTION")
+        for name in names:
+            with self.subTest(agent=name):
+                text = agent(name)
+                lines = text.splitlines()
+                for line in GUARD_RULE_LINES:  # whole lines: not wrapped, no leading spaces
+                    self.assertEqual(lines.count(line), 1, f"{name}: {line!r} must be a whole line, exactly once")
+                after = lines.index(GUARD_RULE) + 1
+                self.assertEqual(lines[after:after + 1], [GUARD_RULE_READ],
+                                 f"{name}: the two lines must be adjacent, GUARD_RULE first")
+                heading = GUARD_RULE_SECTION[name]
+                self.assertIn(heading, lines, name)
+                self.assertIn(GUARD_RULE + " " + GUARD_RULE_READ, section(text, heading),
+                              f"{name}: the two lines must be under {heading!r}")
+                for line in GUARD_RULE_LINES:
+                    self.assertEqual(collapse(text).count(line), 1, f"{name}: {line!r} must appear exactly once")
 
 
 class Pipeline(unittest.TestCase):
@@ -203,6 +242,14 @@ class Readme(unittest.TestCase):
         limits = section(text, "## What it does not do yet")
         self.assertIn("`git --no-pager commit`", limits)
         self.assertIn("(`git commit-tree` is)", limits)
+
+    def test_readme_says_agents_do_not_work_around_a_denial(self):  # Covers: R26, E24 (A1)
+        limits = section(read("README.md"), "## What it does not do yet")
+        self.assertIn(README_A1, limits)
+        anchor = "stops if an agent committed anyway."
+        self.assertIn(anchor, limits)
+        self.assertGreater(limits.index(README_A1), limits.index(anchor),
+                           f"README_A1 must come after {anchor!r}")
 
 
 def run_lookup(repo, subject):
