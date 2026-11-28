@@ -11,7 +11,8 @@ Usage: sdlc-tidy <slug> [--base REF] [--test-cmd CMD | --no-tests] [--timeout SE
   --show           show what a tidy would do (or did), change nothing
 
 The rewrite happens in a temporary worktree. The branch moves, and the tag is made, in one atomic step, only after the
-files are identical and the tests pass. On any refusal nothing is changed. It never pushes.
+files are identical and the tests pass. On any refusal nothing is changed. It never pushes. Its only network command
+is one read-only `git ls-remote` of the push remote, at the end of a successful tidy.
 """
 import argparse
 import importlib.util
@@ -42,6 +43,9 @@ FIXUP = "fixup! "
 SPEC_PATH = r"(^|/)docs/specs/"
 ROLES = ("spec", "tests", "code/docs")
 DEFAULT_TIMEOUT = 1800
+LS_REMOTE_TIMEOUT = 10  # seconds for the one read-only network check after a successful tidy
+HEX_OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # a well-formed object name in ls-remote's output
+q = shlex.quote  # every name in a printed command is shell-quoted (names that need no quoting print unchanged)
 
 committed = False  # set once the refs have moved: from then on, signals are ignored
 
@@ -242,6 +246,7 @@ def check_clean(repo):
 
 
 NO_TEST_COMMAND = 'no test command: add .sdlc/test-cmd, or pass --test-cmd "<command>" or --no-tests'
+UNREADABLE_TEST_COMMAND = 'cannot read .sdlc/test-cmd ({reason}); fix it, or pass --test-cmd "<command>" or --no-tests'
 
 
 def test_command(args, repo):
@@ -253,11 +258,17 @@ def test_command(args, repo):
         return None
     path = os.path.join(repo.top, ".sdlc", "test-cmd")
     if os.path.isfile(path):
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    return line
+        try:
+            with open(path, "rb") as f:
+                text = f.read().decode("utf-8")
+        except OSError as e:
+            raise Refused(UNREADABLE_TEST_COMMAND.format(reason=e.strerror or type(e).__name__))
+        except UnicodeDecodeError:
+            raise Refused(UNREADABLE_TEST_COMMAND.format(reason="not valid UTF-8"))
+        for line in text.splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                return line
     raise Refused(NO_TEST_COMMAND)
 
 
@@ -269,7 +280,10 @@ def load_test_patterns(top):
     module = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
     spec.loader.exec_module(module)
-    return module.test_patterns(top)
+    try:
+        return module.test_patterns(top)
+    except module.BadTestPaths as e:
+        raise Refused(f"{e}; fix it first")
 
 
 def make_plan(repo, commits, base, label, allow_mixed, check_roles=True):
@@ -541,6 +555,56 @@ def push_remote(repo, branch):
     return "origin"
 
 
+def tidy_command():
+    """Q9: the installed script, under $CLAUDE_CONFIG_DIR when it is set and not empty (as install.sh does)."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    return q(os.path.join(config, "bin", "sdlc-tidy")) if config else "~/.claude/bin/sdlc-tidy"
+
+
+def push_target(repo, branch, remote):
+    """Q7: the remote branch name, and the remote-tracking sha to pin the lease to (None: no tracking ref)."""
+    rb = branch
+    merge = repo.git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
+    upstream = repo.git("config", "--get", f"branch.{branch}.remote", check=False).stdout.strip()
+    if upstream == remote and merge.startswith("refs/heads/") and len(merge) > len("refs/heads/"):
+        rb = merge[len("refs/heads/"):]
+    tracking = repo.git("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{rb}", check=False)
+    return rb, (tracking.stdout.strip() if tracking.returncode == 0 and tracking.stdout.strip() else None)
+
+
+def remote_tag_state(repo, remote, tag):
+    """Q2: (state, other) for refs/tags/<tag> on <remote>.
+
+    state is "remote" (same object), "differs" (another object; other is its name), "local" (no such tag) or None
+    (could not tell). other is None unless state is "differs".
+    """
+    print(f"sdlc-tidy: checking whether {remote} has {tag}", file=sys.stderr, flush=True)
+    want = repo.out("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
+    cmd = ["git", "-C", repo.top] + READ + ["ls-remote", "--tags", "--", remote, f"refs/tags/{tag}"]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=dict(ENV, GIT_TERMINAL_PROMPT="0"), start_new_session=True)
+    except OSError:
+        return None, None
+    try:
+        out, _ = proc.communicate(timeout=LS_REMOTE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        return None, None
+    except BaseException:
+        kill_group(proc)
+        raise
+    if proc.returncode != 0:
+        return None, None
+    for line in out.decode("utf-8", errors="replace").splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref == f"refs/tags/{tag}":
+            if not HEX_OID.fullmatch(sha):
+                return None, None
+            return ("remote", None) if sha == want else ("differs", sha)
+    return "local", None
+
+
 def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note):
     repo, branch, tag, slug = ctx.repo, ctx.branch, ctx.tag, ctx.slug
     raw_only = set(repo.out("rev-list", f"refs/tags/{tag}", f"^refs/heads/{branch}", "--").split())
@@ -548,20 +612,35 @@ def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note)
     n = repo.out("rev-list", "--count", f"{base}..refs/tags/{tag}", "--")
     m = repo.out("rev-list", "--count", f"{base}..refs/heads/{branch}", "--")
     remote = push_remote(repo, branch)
+    rb, lease = push_target(repo, branch, remote)
     lines = [header, ""]
     lines += graph(repo, [f"refs/heads/{branch}", f"refs/tags/{tag}"], base, raw_only)
     lines += ["", f"  {n} commits → {m}", f"  {files_line}", f"  {tests_line}", "",
               "  fold map (tidy ← original + fixups):"]
     for (orig, fixups), tidy in zip(plan, tidy_shas):
         lines.append(f"    {tidy} ← {fold(repo, orig, fixups)}  {orig.subject}")
+    refspec = q(f"refs/heads/{branch}:refs/heads/{rb}")
+    push = (f"git push {q(f'--force-with-lease=refs/heads/{rb}:{lease}')} {q(remote)} {refspec}" if lease
+            else f"git push {q(remote)} {refspec}")
     lines += ["",
-              f"  see it again:  git log --graph --oneline --boundary {b}..refs/heads/{branch} {b}..refs/tags/{tag} --",
-              f"                 ~/.claude/bin/sdlc-tidy {slug} --show{ctx.flags}",
-              f"  undo:          git reset --hard refs/tags/{tag}",
-              f"  push (yours):  git push --force-with-lease {remote} refs/heads/{branch}",
-              f"                 git push {remote} refs/tags/{tag}"]
-    if note and repo.ok("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}"):
-        lines.append(f"  note: {remote}/{branch} still has the raw history; the first push above replaces it")
+              f"  see it again:  git log --graph --oneline --boundary {q(f'{b}..refs/heads/{branch}')} "
+              f"{q(f'{b}..refs/tags/{tag}')} --",
+              f"                 {tidy_command()} {q(slug)} --show{ctx.flags}",
+              f"  undo:          git reset --hard {q(f'refs/tags/{tag}')}",
+              f"  push (yours):  {push}"]
+    if note and lease:
+        lines.append(f"  note: {remote}/{rb} still has the raw history; the push above replaces it")
+    state, other = remote_tag_state(repo, remote, tag) if note else ("show", None)
+    if state != "remote":
+        status = {"local": f"{tag} exists only in this clone",
+                  "differs": f"{remote} has a different {tag} ({(other or '')[:7]})",
+                  None: f"could not check {remote}; {tag} may exist only in this clone",
+                  "show": f"not checked (--show stays offline); {tag} may exist only in this clone"}[state]
+        lines += ["",
+                  f"  raw tag:       {status}",
+                  f"  keep it:       git push {q(remote)} {q(f'refs/tags/{tag}')}",
+                  f"  drop it:       git tag -d {q(tag)}  # undo stops working after this",
+                  f"  view trail:    git log --oneline {q(f'{b}..refs/tags/{tag}')} --"]
     print("\n".join(lines))
 
 
@@ -575,7 +654,7 @@ def preview(ctx, commits, plan):
               "  fold map (original + fixups, to be folded):"]
     for orig, fixups in plan:
         lines.append(f"    {fold(repo, orig, fixups)}  {orig.subject}")
-    lines += ["", f"  run it:        ~/.claude/bin/sdlc-tidy {ctx.slug}{ctx.flags}"]
+    lines += ["", f"  run it:        {tidy_command()} {q(ctx.slug)}{ctx.flags}"]
     exists = repo.tag_exists(ctx.tag)
     clash = None if exists else tag_clash(ctx)
     if exists:
@@ -665,7 +744,7 @@ def tidy(args, ctx):
                    note=True)
         sys.stdout.flush()
     except Exception as e:
-        summary_failed(e, header, f"  undo:          git reset --hard refs/tags/{ctx.tag}")
+        summary_failed(e, header, f"  undo:          git reset --hard {q(f'refs/tags/{ctx.tag}')}")
     return 0
 
 

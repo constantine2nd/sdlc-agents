@@ -13,11 +13,16 @@ Rules:
   5. Only sdlc-api-contract may commit (rule 2 still applies to it). Every other sdlc agent leaves its changes in
      the working tree for the orchestrator. A plain read-only command that only mentions `git commit` passes, as in
      rule 4. Checked after rule 2 and before rule 4.
-  Rules 1, 2 and 5 are strict word rules like rule 4: with quotes and backslashes removed, a command that has the
-  word push, the words gh ... pr ... create/merge, or the word commit is denied unless it is a plain read-only
-  command. They parse no git options.
+  Rules 1, 2 and 5 are strict word rules like rule 4. The command text is normalised first: line continuations
+  removed, a $ before a quote dropped, quotes and backslashes removed. A command that has the word push or commit,
+  and also the word git or gh (or any $ or backtick), or the words gh ... pr ... create/merge/new, or
+  gh ... api ... pulls, is denied unless it is a plain read-only command or a plain --show run.
+  They parse no git options.
+  Fail closed: an unusable .sdlc/test-paths denies every sdlc-implementer edit, and any other error while checking
+  an sdlc agent's call denies that call.
 
 Test paths: the defaults below, or one regular expression per line in <project>/.sdlc/test-paths (# for comments).
+The defaults never match a path under the top-level docs/ folder, other than docs/specs/.
 """
 import json
 import os
@@ -29,9 +34,14 @@ import sys
 WORD_CHARS = "A-Za-z0-9_"  # a word is not touched by one of these on either side
 COMMIT_WORD = re.compile(rf"(?<![{WORD_CHARS}])commit(?![{WORD_CHARS}])")  # rules 2 and 5
 PUSH_WORD = re.compile(rf"(?<![{WORD_CHARS}])push(?![{WORD_CHARS}])")      # rule 1
+GIT_OR_GH_WORD = re.compile(rf"(?<![{WORD_CHARS}])(?:git|gh)(?![{WORD_CHARS}])")  # rules 1, 2 and 5 (K6)
+MAYBE_GIT = set("$`")  # a $ or backtick could produce a git or gh word at run time
 GH_WORD = re.compile(r"\bgh\b")
 PR_WORD = re.compile(r"\bpr\b")
-PR_WRITE = re.compile(r"\b(?:create|merge)\b")
+PR_WRITE = re.compile(r"\b(?:create|merge|new)\b")
+API_WORD = re.compile(r"\bapi\b")
+PULLS_WORD = re.compile(r"\bpulls\b")
+DOLLAR_QUOTE = re.compile(r"\$(?=['\"])")
 MAY_COMMIT = {"sdlc-api-contract"}  # rule 5: the one-off setup agent outside the pipelines commits its own work
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
@@ -42,6 +52,17 @@ DEFAULT_TEST_PATHS = [
     r"(Test|Tests|Spec|IT)\.(java|kt|scala)$",              # XTest.java, XSpec.scala
     r"(^|/)docs/specs/",                                    # the spec itself
 ]
+NOT_UNDER_DOCS = r"^(?!docs/(?!specs/))(?s:.*?)"  # the defaults skip docs/..., except docs/specs/
+TEST_PATHS_FILE = ".sdlc/test-paths"
+
+
+class BadTestPaths(Exception):
+    """.sdlc/test-paths exists but cannot be used. str() names the file, and the line when there is one."""
+
+    def __init__(self, problem, line=None):
+        self.problem, self.line = problem, line
+        where = f"{TEST_PATHS_FILE} line {line}" if line else TEST_PATHS_FILE
+        super().__init__(f"{where} {problem}")
 
 
 def deny(reason):
@@ -54,13 +75,31 @@ def deny(reason):
 
 
 def test_patterns(project):
+    """The test-path regexes: .sdlc/test-paths as written, else the defaults. Raises BadTestPaths."""
     custom = os.path.join(project, ".sdlc", "test-paths")
-    if os.path.isfile(custom):
-        with open(custom, encoding="utf-8") as f:
-            lines = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
-        if lines:
-            return [re.compile(l) for l in lines]
-    return [re.compile(p) for p in DEFAULT_TEST_PATHS]
+    if os.path.lexists(custom):
+        if not os.path.isfile(custom):
+            raise BadTestPaths("is not a regular file")
+        try:
+            with open(custom, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            raise BadTestPaths(f"cannot be read ({e.strerror or type(e).__name__})")
+        patterns = []
+        for number, raw in enumerate(data.split(b"\n"), 1):
+            try:
+                line = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                raise BadTestPaths("is not valid UTF-8", number)
+            if not line or line.startswith("#"):
+                continue
+            try:
+                patterns.append(re.compile(line))
+            except re.error as e:
+                raise BadTestPaths(f"is not a valid regular expression ({e})", number)
+        if patterns:
+            return patterns
+    return [re.compile(NOT_UNDER_DOCS + f"(?:{p})") for p in DEFAULT_TEST_PATHS]
 
 
 def current_branch(cwd):
@@ -86,9 +125,32 @@ SCRIPT = re.compile(r"(?:~/|/|\.{1,2}/)?(?:[A-Za-z0-9._-]+/)*sdlc-tidy")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^@-]*")
 
 
+def normalise(command):
+    """The text the word rules see (K2, K3): line continuations removed, then a $ before a quote, then the quotes."""
+    out, i, n = [], 0, len(command)
+    while i < n:
+        j = command.find("\\", i)
+        if j < 0:
+            out.append(command[i:])
+            break
+        out.append(command[i:j])
+        k = j
+        while k < n and command[k] == "\\":
+            k += 1
+        run = k - j
+        if k < n and command[k] == "\n" and run % 2 == 1:
+            out.append("\\" * (run - 1))  # the last backslash escapes the newline: a line continuation
+            i = k + 1
+        else:
+            out.append("\\" * run)
+            i = k
+    text = DOLLAR_QUOTE.sub("", "".join(out))
+    return text.translate(QUOTES)
+
+
 def rule4_violation(command):
     """Rule 4: True if the command could rebase, pull, or run sdlc-tidy other than a plain --show run."""
-    text = command.translate(QUOTES)
+    text = normalise(command)
     if not (any(word in text for word in RULE4_WORDS) or git_then_pull(text)):
         return False
     return not (read_only_use(command) or show_run(command))
@@ -159,33 +221,39 @@ def git_then_pull(text):
     return bool(git and PULL_WORD.search(text, git.end()))
 
 
-def gh_pr_write(text):
-    """Rule 1 trigger: the word gh, later the word pr, later create or merge."""
-    gh = GH_WORD.search(text)
-    pr = gh and PR_WORD.search(text, gh.end())
-    return bool(pr and PR_WRITE.search(text, pr.end()))
+def after(text, *words):
+    """True if the regexes match in this order, each after the end of the one before (one search each: linear)."""
+    end = 0
+    for word in words:
+        m = word.search(text, end)
+        if not m:
+            return False
+        end = m.end()
+    return True
+
+
+def names_git(command, text):
+    """K6: the normalised text has the word git or gh, or the raw command has a $ or backtick (fail closed)."""
+    return bool(GIT_OR_GH_WORD.search(text)) or any(c in MAYBE_GIT for c in command)
 
 
 def pushes(command):
-    """Rule 1: the word push, or gh ... pr ... create/merge, in the quote-stripped text, unless plain read-only."""
-    text = command.translate(QUOTES)
-    return bool(PUSH_WORD.search(text) or gh_pr_write(text)) and not read_only_use(command)
+    """Rule 1: push with a git/gh word, gh ... pr ... create/merge/new, or gh ... api ... pulls; unless excepted."""
+    text = normalise(command)
+    hit = ((PUSH_WORD.search(text) and names_git(command, text)) or after(text, GH_WORD, PR_WORD, PR_WRITE)
+           or after(text, GH_WORD, API_WORD, PULLS_WORD))
+    return bool(hit) and not (read_only_use(command) or show_run(command))
 
 
 def commits(command):
-    """Rules 2 and 5: the word commit in the quote-stripped text, unless plain read-only."""
-    text = command.translate(QUOTES)
-    return bool(COMMIT_WORD.search(text)) and not read_only_use(command)
+    """Rules 2 and 5: commit with a git/gh word in the normalised text, unless plain read-only or a --show run."""
+    text = normalise(command)
+    hit = COMMIT_WORD.search(text) and names_git(command, text)
+    return bool(hit) and not (read_only_use(command) or show_run(command))
 
 
-def main():
-    try:
-        data = json.load(sys.stdin)
-    except ValueError:
-        return  # not our input: no decision
+def check(data):
     agent = data.get("agent_type") or ""
-    if not agent.startswith("sdlc-"):
-        return  # the main session and other agents are not governed here
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
     cwd = data.get("cwd") or os.getcwd()
@@ -209,12 +277,33 @@ def main():
         return
 
     if tool in EDIT_TOOLS and agent == "sdlc-implementer":
-        patterns = test_patterns(project)
+        try:
+            patterns = test_patterns(project)
+        except BadTestPaths as e:
+            deny(f"sdlc-implementer may not edit any file: {e}. The guard cannot tell test files from code "
+                 "until it is fixed. Stop and report.")
         for path in edited_paths(tool, tool_input):
             rel = relative(path, project)
             if any(p.search(rel) for p in patterns):
                 deny(f"sdlc-implementer may not change {rel}: tests and the spec are written by other agents. "
                      "If a test or the spec looks wrong, leave it and report it as a test dispute or spec gap.")
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return  # not our input: no decision
+    if not isinstance(data, dict):
+        return  # not our input either
+    agent = data.get("agent_type") or ""
+    if not isinstance(agent, str) or not agent.startswith("sdlc-"):
+        return  # the main session and other agents are not governed here
+    try:
+        check(data)
+    except Exception as e:  # deny() raises SystemExit, which is not an Exception, so a decision passes through
+        deny(f"guard error ({type(e).__name__}: {e}): {agent}'s call is denied because the guard could not check it. "
+             "Stop and report.")
 
 
 if __name__ == "__main__":

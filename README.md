@@ -51,7 +51,7 @@ flowchart TD
 | **Parallel where it is safe** | When the spec fixes the interfaces, the test writer and the implementer run in parallel without reading each other's work. Spec review and code review run in parallel on the same commit. |
 | **A person decides** | Gates after the analyst, after the spec, after each debugging step and at the end. Gates 1 and 2 may go ahead on the analyst's recommendations unless a question touches money, data loss, privacy or security. |
 | **Clean history, raw kept** | The agents never commit; the orchestrator does, one commit per stage with a fixed subject (`spec: <slug>`, `tests: <slug>`, `feat: <slug>` or `fix: <slug>`, `docs: <slug>`), and every later correction as a `git commit --fixup` of that role's stage commit. At the end, after the person's OK, `sdlc-tidy` folds the fixups into the commits they fix. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |
-| **Rules that must hold are hooks** | A `PreToolUse` hook denies, with a reason the agent sees: any push or pull request, a commit on main, a commit by any agent other than the one-off setup agent, and the implementer editing tests or the spec. Rules a hook cannot see (the test writer touching production code) are checked by the reviewer, and the pipeline stops if one is broken. |
+| **Rules that must hold are hooks** | A `PreToolUse` hook denies, with a reason the agent sees: any push or pull request, a commit on main, a commit by any agent other than the one-off setup agent, and the implementer editing tests or the spec. It fails closed: a call it cannot check is denied. Rules a hook cannot see (the test writer touching production code) are checked by the reviewer, and the pipeline stops if one is broken. |
 | **Every stage leaves a record** | A stop hook appends one line per finished agent: model, start, end, tokens, verdict and summary. |
 | **Model per step** | Reading and writing docs on Sonnet; spec, tests, implementation, review and debugging on Opus, each with its own reasoning effort. |
 | **Least privilege by tool list** | Each agent gets only the tools its job needs: the analyst and the reviewer have no Edit or Write tool (they keep Bash, to read the code and run the tests). |
@@ -83,18 +83,25 @@ flowchart TD
 Every agent declares two hooks in its own frontmatter, so they run only while an sdlc agent is working, never in the
 main session:
 
-- [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies every sdlc agent `git push`, `gh pr create` / `merge` and
-  a `git commit` on main or master. It denies `git commit` on any branch to every sdlc agent except
-  sdlc-api-contract, the one-off setup agent outside the pipelines: the orchestrator commits each stage (`spec:`,
-  `tests:`, `feat:`/`fix:`, `docs:`) and every later correction as a fixup. It also denies every sdlc agent
+- [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies every sdlc agent `git push`, `gh pr create` / `merge` /
+  `new`, `gh api … pulls` and a `git commit` on main or master. It denies `git commit` on any branch to every sdlc
+  agent except sdlc-api-contract, the one-off setup agent outside the pipelines: the orchestrator commits each stage
+  (`spec:`, `tests:`, `feat:`/`fix:`, `docs:`) and every later correction as a fixup. It also denies every sdlc agent
   `git rebase`, every `git pull`, and any `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. These are
-  strict word rules, not a shell parser: with quotes and backslashes removed, a command that has the word `push`,
-  `commit` (for the agents that may not commit, and on main or master), `rebase` or `sdlc-tidy`, the word `git`
-  followed later by `pull`, or `gh` … `pr` … `create`/`merge` is denied unless it is a plain read-only command (such
-  as `cat`, `grep` or `git log`). Over-blocking is on purpose: `git stash push`, `git commit-graph` and a commit
-  message that mentions push, rebase or sdlc-tidy are denied too. It denies the implementer any edit to test files or
-  `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a
-  project can list its own regular expressions in `.sdlc/test-paths`.
+  strict word rules, not a shell parser: with line continuations, a `$` before a quote, and quotes and backslashes
+  removed, a command that has the word `rebase` or `sdlc-tidy`, the word `git` followed later by `pull`,
+  `gh` … `pr` … `create`/`merge`/`new`, `gh` … `api` … `pulls`, or the word `push` or `commit` (for the agents that
+  may not commit, and on main or master) together with the word `git` or `gh` anywhere (or any `$` or backtick) is
+  denied unless it is a plain read-only command (such as `cat`, `grep` or `git log`) or a plain `--show` run.
+  Over-blocking is on purpose: `git stash push`, `git commit-graph` and a commit message that mentions push, rebase
+  or sdlc-tidy are denied too. A test command such as `pytest tests/push/` passes, because it has no `git` or `gh`
+  word. It denies the implementer any edit to test files or `docs/specs/`. Test paths have sensible defaults (test
+  folders, `*.test.*`, `*_test.go`, `*Test.java`, …), which never match a path under the top-level `docs/` folder
+  other than `docs/specs/`, so the implementer may edit `docs/testing/*.md`; a project can list its own regular
+  expressions in `.sdlc/test-paths`, used as written. The guard fails closed: if `.sdlc/test-paths` cannot be used
+  (an invalid regular expression, not UTF-8, unreadable, or not a file), every edit by the implementer is denied,
+  with the file and line in the reason, and any other error while checking an sdlc agent's call denies it as a
+  "guard error".
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
   `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
   verdict and the first line of its report. It never blocks the agent from stopping.
@@ -139,8 +146,9 @@ it: an untracked file makes the working tree dirty, and the tidy refuses a dirty
 Exit codes: 0 after a tidy, and when there is nothing to tidy (no `fixup!` commits, or the branch is already tidied); 1 when it
 refuses (`sdlc-tidy: refused: <reason>` on stderr, nothing changed); 2 for a usage error (options must be spelled in full);
 130 when interrupted (nothing changed). It also refuses if the tag already exists, the working tree is not clean, a fixup
-matches no single earlier commit, or the branch has merge or `squash!`/`amend!` commits. With `--show`, the test flags are
-checked but never used, and no test runs.
+matches no single earlier commit, the branch has merge or `squash!`/`amend!` commits, or `.sdlc/test-cmd` or
+`.sdlc/test-paths` cannot be used (the refusal names the file, and the line for `.sdlc/test-paths`). With `--show`, the
+test flags are checked but never used, and no test runs.
 
 After a tidy it prints:
 
@@ -170,11 +178,25 @@ sdlc-tidy: tidied feature/x; raw history kept as sdlc/x/raw
   see it again:  git log --graph --oneline --boundary 4ee37c2..refs/heads/feature/x 4ee37c2..refs/tags/sdlc/x/raw --
                  ~/.claude/bin/sdlc-tidy x --show
   undo:          git reset --hard refs/tags/sdlc/x/raw
-  push (yours):  git push --force-with-lease origin refs/heads/feature/x
-                 git push origin refs/tags/sdlc/x/raw
+  push (yours):  git push --force-with-lease=refs/heads/feature/x:4cc202c9e1b7a0d35f6c2e8b91d4a7f0c3e5b6d2 origin refs/heads/feature/x:refs/heads/feature/x
+  note: origin/feature/x still has the raw history; the push above replaces it
+
+  raw tag:       sdlc/x/raw exists only in this clone
+  keep it:       git push origin refs/tags/sdlc/x/raw
+  drop it:       git tag -d sdlc/x/raw  # undo stops working after this
+  view trail:    git log --oneline 4ee37c2..refs/tags/sdlc/x/raw --
 ```
 
-To undo, run `git reset --hard refs/tags/sdlc/<slug>/raw`. It never pushes: the push commands are printed for the person.
+To undo, run `git reset --hard refs/tags/sdlc/<slug>/raw`. It never pushes: the push commands are printed for the
+person. The push line names the remote branch the branch tracks (from `branch.<b>.merge`, when the push remote is the
+branch's upstream remote), pins the lease to the remote-tracking commit (`--force-with-lease=refs/heads/<remote
+branch>:<sha>`), and is a plain push when there is no remote-tracking branch. Every name in a printed command is
+shell-quoted where it needs it, and the printed `sdlc-tidy` path is `$CLAUDE_CONFIG_DIR/bin/sdlc-tidy` when that
+variable is set, as install.sh uses it. It runs no network command except one read-only `git ls-remote` at the end of a
+successful tidy: it asks the push remote, for at most 10 seconds and without prompting, whether it has the raw tag.
+If the tag exists only in this clone, the remote has a different tag of that name, or the check could not tell, the
+summary says so and prints how to keep it (push the tag), drop it (`git tag -d`; undo stops working after that) or
+view the raw trail. `--show` and refusals never touch the network.
 
 ## Install
 
@@ -213,24 +235,23 @@ design the test suite
 - The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
   word built at run time, an alias (`git ci`) or a script that commits or pushes without naming it, and commands
   that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Also not caught,
-  because the word is not whole in the command text: a backslash-newline inside the word (`git com\` + newline +
-  `mit`, `git pu\` + newline + `sh`), `$'…'` or `$"…"` inside it (``git com$'m'it``) and brace expansion
-  (`git co{m,}mit`). Rule 1 does not catch `gh pr new` (an alias of `create`) or `gh api -X POST …/pulls`. Quotes
-  and backslashes that only wrap a whole word do not help, nor do git's own options, because only the word counts.
-  Over-blocking is the other side of this: a test command with `push` or `commit` as a word in a path or argument
-  (`go test ./internal/push/...`, `pytest tests/push/`) is denied, and so is a sdlc-api-contract commit message
-  that mentions pull (rule 4). Rule 2 reads the branch from the folder the command runs in, not from a `-C` path.
-  Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that HEAD
-  is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
-  rephrase, split or wrap a denied command to get past the guard, or reach its effect another way; Claude Code's
-  permission classifier, where it is enabled, and the orchestrator's HEAD check are the backstops. Details:
+  because the word is not whole in the command text: brace expansion inside the word (`git co{m,}mit`), and `$'\x…'`
+  escapes or `${X}` inside it. A backslash-newline or `$'…'`/`$"…"` inside the word is caught: the guard removes
+  line continuations and a `$` before a quote before it looks for words. `push` and `commit` count only when the
+  command also has the word `git` or `gh` (or any `$` or backtick), so `docker push`, `make push`,
+  `npm run push`, `hg commit` and `svn commit` are not caught either. Rule 1 catches `gh pr new` and every
+  `gh api … pulls` call, reads included, but not a pull request opened through `gh api graphql`. Quotes and
+  backslashes that only wrap a whole word do not help, nor do git's own options, because only the word counts.
+  Over-blocking is the other side of this: a command with `push` or `commit` as a word in a path or argument is
+  denied when it also has a `git` or `gh` word, a `$` or a backtick (`pytest tests/push/ && git status`), so is
+  `gh pr list --search new`, and so is a sdlc-api-contract commit message that mentions pull (rule 4). Rule 2 reads
+  the branch from the folder the command runs in, not from a `-C` path. Staging and resetting are forbidden only in
+  the agent files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and
+  stops if an agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to
+  get past the guard, or reach its effect another way; Claude Code's permission classifier, where it is enabled, and
+  the orchestrator's HEAD check are the backstops. Details:
+  [docs/specs/followups-guard-tidy.md](docs/specs/followups-guard-tidy.md), "Still not caught", and
   [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues".
-- Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
-  branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
-  traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of
-  test files then does not hold); the printed push assumes the remote branch has the same name and is not pinned to the
-  raw commit; the printed `~/.claude/bin/sdlc-tidy` ignores `CLAUDE_CONFIG_DIR`. Details: [docs/specs/tidy-history.md](docs/specs/tidy-history.md),
-  "Known issues".
 - The run log records tokens, not money; prices per model are left to the reader.
 - Isolation is a git worktree, not a sandbox.
 - Built for one person working interactively in Claude Code; gates are answered in the session.
