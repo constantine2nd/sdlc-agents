@@ -62,9 +62,10 @@ The user reviews each step before you go on, so by default you run **one step of
    unrelated cleanup, even if it's tempting. Note it under "Follow-ups" instead.
 6. **Verify.** The regression test passes, and the full test suite passes.
 7. **Look for siblings.** Grep for the same mistake elsewhere. Report the places you find. Don't fix them.
-8. **Hand over.** Change nothing. List the regression-test files (step 4) and the fix files (steps 5 and 6) as
-   two separate lists, each path once, and check that `git status --porcelain --untracked-files=all` shows no
-   other file. The orchestrator commits the test first, then the fix.
+8. **Hand over.** Change nothing. List the files you changed as two lists, each path once, under the last step
+   that changed it: the regression-test files (step 4) and the fix files (steps 5 and 6). Check that
+   `git status --porcelain --untracked-files=all` shows no other file. The orchestrator commits the test first,
+   then the fix.
 
 ## If the bug is in a spec'd feature
 If a spec in docs/specs/ covers this behavior, say which R# or E# was violated, and whether the spec

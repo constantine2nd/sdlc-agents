@@ -13,7 +13,9 @@ Rules:
   5. Only sdlc-api-contract may commit (rule 2 still applies to it). Every other sdlc agent leaves its changes in
      the working tree for the orchestrator. A plain read-only command that only mentions `git commit` passes, as in
      rule 4. Checked after rule 2 and before rule 4.
-  Rules 1, 2 and 5 see git's own options before the command (-c, -C, long options), quoted values included.
+  Rules 1, 2 and 5 are strict word rules like rule 4: with quotes and backslashes removed, a command that has the
+  word push, the words gh ... pr ... create/merge, or the word commit is denied unless it is a plain read-only
+  command. They parse no git options.
 
 Test paths: the defaults below, or one regular expression per line in <project>/.sdlc/test-paths (# for comments).
 """
@@ -24,14 +26,12 @@ import shlex
 import subprocess
 import sys
 
-GIT_WORD = r"""(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+"""  # one shell word: quotes and escapes included
-GIT_OPTION = (r"(?:-[cC]\s+" + GIT_WORD                           # -c name=value, -C path
-              + r"|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)" + GIT_WORD
-              + r"|--[A-Za-z][A-Za-z-]*(?:=" + GIT_WORD + r")?"  # --no-pager, --bare, --exec-path=x, ...
-              + r"|-[pP])")
-GIT_PREFIX = r"\bgit\b(?:\s+" + GIT_OPTION + r")*\s+"  # the word git, then any of git's own options
-PUSH_OR_PR = re.compile(GIT_PREFIX + r"push\b|\bgh\s+pr\s+(?:create|merge)\b")
-COMMIT = re.compile(GIT_PREFIX + r"commit\b")
+WORD_CHARS = "A-Za-z0-9_"  # a word is not touched by one of these on either side
+COMMIT_WORD = re.compile(rf"(?<![{WORD_CHARS}])commit(?![{WORD_CHARS}])")  # rules 2 and 5
+PUSH_WORD = re.compile(rf"(?<![{WORD_CHARS}])push(?![{WORD_CHARS}])")      # rule 1
+GH_WORD = re.compile(r"\bgh\b")
+PR_WORD = re.compile(r"\bpr\b")
+PR_WRITE = re.compile(r"\b(?:create|merge)\b")
 MAY_COMMIT = {"sdlc-api-contract"}  # rule 5: the one-off setup agent outside the pipelines commits its own work
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
@@ -73,7 +73,8 @@ def current_branch(cwd):
 
 
 RULE4_WORDS = ("rebase", "sdlc-tidy", "git-pull")
-GIT_PULL = re.compile(r"\bgit\b.*\bpull\b", re.S)
+GIT_NAME = re.compile(r"\bgit\b")
+PULL_WORD = re.compile(r"\bpull\b")
 QUOTES = {ord(c): None for c in "'\"\\"}
 READ_ONLY = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "diff", "cmp", "readlink",
              "realpath", "basename", "dirname", "echo", "printf", "test", "cd", "pwd"}
@@ -88,7 +89,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^@-]*")
 def rule4_violation(command):
     """Rule 4: True if the command could rebase, pull, or run sdlc-tidy other than a plain --show run."""
     text = command.translate(QUOTES)
-    if not (any(word in text for word in RULE4_WORDS) or GIT_PULL.search(text)):
+    if not (any(word in text for word in RULE4_WORDS) or git_then_pull(text)):
         return False
     return not (read_only_use(command) or show_run(command))
 
@@ -152,6 +153,31 @@ def edited_paths(tool, tool_input):
     return [tool_input.get("file_path", "")]
 
 
+def git_then_pull(text):
+    """Rule 4 trigger: the word git, and later the word pull. Same as \\bgit\\b.*\\bpull\\b, but linear."""
+    git = GIT_NAME.search(text)
+    return bool(git and PULL_WORD.search(text, git.end()))
+
+
+def gh_pr_write(text):
+    """Rule 1 trigger: the word gh, later the word pr, later create or merge."""
+    gh = GH_WORD.search(text)
+    pr = gh and PR_WORD.search(text, gh.end())
+    return bool(pr and PR_WRITE.search(text, pr.end()))
+
+
+def pushes(command):
+    """Rule 1: the word push, or gh ... pr ... create/merge, in the quote-stripped text, unless plain read-only."""
+    text = command.translate(QUOTES)
+    return bool(PUSH_WORD.search(text) or gh_pr_write(text)) and not read_only_use(command)
+
+
+def commits(command):
+    """Rules 2 and 5: the word commit in the quote-stripped text, unless plain read-only."""
+    text = command.translate(QUOTES)
+    return bool(COMMIT_WORD.search(text)) and not read_only_use(command)
+
+
 def main():
     try:
         data = json.load(sys.stdin)
@@ -167,13 +193,15 @@ def main():
 
     if tool == "Bash":
         command = tool_input.get("command", "")
-        if PUSH_OR_PR.search(command):
+        if pushes(command):
             deny(f"{agent} may not push or open/merge a pull request. Stop and report: the person does that at the final gate.")
-        if COMMIT.search(command) and current_branch(cwd) in ("main", "master"):
-            deny(f"{agent} may not commit on {current_branch(cwd)}. Stop and report: work happens on a feature branch.")
-        if COMMIT.search(command) and agent not in MAY_COMMIT and not read_only_use(command):
-            deny(f"{agent} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
-                 "Leave your changes in the working tree and report.")
+        if commits(command):
+            branch = current_branch(cwd)
+            if branch in ("main", "master"):
+                deny(f"{agent} may not commit on {branch}. Stop and report: work happens on a feature branch.")
+            if agent not in MAY_COMMIT:
+                deny(f"{agent} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
+                     "Leave your changes in the working tree and report.")
         if rule4_violation(command):
             deny(f"{agent} may not rebase, pull, or run sdlc-tidy other than a plain `sdlc-tidy <slug> --show`. A command "
                  "that mentions rebase, sdlc-tidy or git pull passes only as a plain read-only command (cat, grep, "

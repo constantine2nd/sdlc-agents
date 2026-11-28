@@ -145,8 +145,8 @@ outside the pipelines. You commit their work, in the main session.
        commit is a fixup of that commit's role, for example a step-6 change to the regression test is a fixup of
        `tests: <slug>`. If no step-4 file is a tests file, stop and show me before committing: the regression test
        must sit in a test path (or the project adds its path to `.sdlc/test-paths`).
-     - Take the file lists from the step reports, or from the step-8 hand-over after a run of several steps. A file
-       in both hand-over lists: stop and show me.
+     - Take the file lists from the step reports, or from the step-8 hand-over after a run of several steps. The
+       hand-over lists each file once, under the last step that changed it; the role still comes from the path.
 2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**, on a clean tree as in feature step 5: pass the reviewer
    the base branch, the spec path if the debugger named a violated R#/E#, and the test strategy path if there is
    one. One fix round with both lists, as in the feature pipeline. Its changes are fixups split by role (see

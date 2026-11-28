@@ -82,17 +82,18 @@ flowchart TD
 Every agent declares two hooks in its own frontmatter, so they run only while an sdlc agent is working, never in the
 main session:
 
-- [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies `git push`, `gh pr create` / `merge` and `git commit` on
-  main or master for every sdlc agent. It denies `git commit` on any branch to every sdlc agent except
+- [hooks/guard.py](hooks/guard.py) (`PreToolUse`): denies every sdlc agent `git push`, `gh pr create` / `merge` and
+  a `git commit` on main or master. It denies `git commit` on any branch to every sdlc agent except
   sdlc-api-contract, the one-off setup agent outside the pipelines: the orchestrator commits each stage (`spec:`,
-  `tests:`, `feat:`/`fix:`, `docs:`) and every later correction as a fixup. A plain read-only command that only
-  mentions it (`grep -n "git commit" README.md`) passes. It also denies every sdlc agent `git rebase`, every
-  `git pull`, and any `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. It is a strict word rule, not a
-  shell parser: a command that mentions `rebase`, `sdlc-tidy` or `git … pull` is denied unless it is a plain
-  read-only command (such as `cat`, `grep` or `git log`), so sdlc-api-contract cannot make a commit whose message
-  mentions them. It denies the implementer any edit to test files or `docs/specs/`. Test paths have sensible
-  defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a project can list its own regular expressions
-  in `.sdlc/test-paths`.
+  `tests:`, `feat:`/`fix:`, `docs:`) and every later correction as a fixup. It also denies every sdlc agent
+  `git rebase`, every `git pull`, and any `sdlc-tidy` run other than a plain `sdlc-tidy <slug> --show`. These are
+  strict word rules, not a shell parser: with quotes and backslashes removed, a command that has the word `push`,
+  `commit` (for the agents that may not commit, and on main or master), `rebase` or `sdlc-tidy`, the word `git`
+  followed later by `pull`, or `gh` … `pr` … `create`/`merge` is denied unless it is a plain read-only command (such
+  as `cat`, `grep` or `git log`). Over-blocking is on purpose: `git stash push`, `git commit-graph` and a commit
+  message that mentions push, rebase or sdlc-tidy are denied too. It denies the implementer any edit to test files or
+  `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …); a
+  project can list its own regular expressions in `.sdlc/test-paths`.
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
   `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
   verdict and the first line of its report. It never blocks the agent from stopping.
@@ -208,14 +209,15 @@ design the test suite
   word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, a glob
   that drops a letter, or a file the agent wrote itself and named `sdlc-tidy` (the `--show` exception trusts the name).
   The reviewer and the person at the gate are the second line here too.
-- The rules that deny `git push` and `git commit` match `git`, then only git's own options (`-c`, `-C` and long
-  options such as `--no-pager` or `--git-dir`, with quoted values), then the command. So `git 2>/dev/null commit`,
-  the `git-commit` binary, an alias (`git ci`), and commands that make commits under another name (`git merge`,
-  `cherry-pick`, `revert`, `am`) are not caught (`git commit-tree` is). Staging and resetting are forbidden only in
-  the agent files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and stops
-  if an agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to get past
-  the guard; Claude Code's permission classifier, where it is enabled, and the orchestrator's HEAD check are the
-  backstops.
+- The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
+  word built at run time, an alias (`git ci`) or a script that commits or pushes without naming it, and commands
+  that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Quoted values,
+  git's own options and line continuations do not help, because only the word counts. Rule 2 reads the branch from
+  the folder the command runs in, not from a `-C` path. Staging and resetting are forbidden only in the agent
+  files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and stops if an
+  agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to get past the
+  guard, or reach its effect another way; Claude Code's permission classifier, where it is enabled, and the
+  orchestrator's HEAD check are the backstops.
 - Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
   branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
   traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of
