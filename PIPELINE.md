@@ -61,10 +61,10 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
 - **Roles by path**, as sdlc-tidy sorts them (paths from the repository root; the first match wins): spec, under
   `docs/specs/`; tests, a match for a pattern in the project's `.sdlc/test-paths` (used as written) or, without that
   file, the guard's default test paths (`DEFAULT_TEST_PATHS` in `~/.claude/hooks/sdlc-agents/guard.py`: test folders,
-  `*.test.*`, `test_*.py`, `*_test.go`, `*Test.java`, …; never a path under the top-level `docs/` folder other than
-  `docs/specs/`, so `docs/testing/test-strategy.md` is docs); docs, a file name starting with `README` or
-  `CHANGELOG` in any folder, or a path under the top-level `docs/` folder; code, everything else, other `*.md` files
-  included.
+  `*.test.*`, `test_*.py`, `*_test.go`, `*Test.java`, …; never a Markdown (`.md`) file under the top-level `docs/`
+  folder other than `docs/specs/`, so `docs/testing/test-strategy.md` is docs); docs, a file name starting with
+  `README` or `CHANGELOG` in any folder, or a path under the top-level `docs/` folder; code, everything else, other
+  `*.md` files included.
 - **One sdlc-tidy role per commit:** spec, tests, or code and docs together. In the feature pipeline, the spec
   writer's files must be spec, the test writer's tests, and the implementer's and the doc writer's code or docs. A
   file outside its agent's role broke that agent's rules: stop and show me, and commit it only as I say. A fixup that

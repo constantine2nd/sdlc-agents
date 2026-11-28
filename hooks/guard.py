@@ -17,12 +17,14 @@ Rules:
   the normalised text (line continuations removed, a $ before a quote dropped, quotes and backslashes removed) and
   the text with only quotes and backslashes removed. A command that has the word push or commit, or the words
   gh ... pr ... create/merge/new, or gh ... api ... pulls, is denied unless it is a plain read-only command or a
-  plain --show run. They parse no git options.
+  plain --show run whose --base value does not hold the word. They parse no git options.
+  A --show run counts only with the installed script as its program: sdlc-tidy, ~/.claude/bin/sdlc-tidy,
+  $HOME/.claude/bin/sdlc-tidy, or $CLAUDE_CONFIG_DIR/bin/sdlc-tidy.
   Fail closed: an unusable .sdlc/test-paths denies every sdlc-implementer edit, and any other error while checking
   an sdlc agent's call denies that call.
 
 Test paths: the defaults below, or one regular expression per line in <project>/.sdlc/test-paths (# for comments).
-The defaults never match a path under the top-level docs/ folder, other than docs/specs/.
+The defaults never match a Markdown (.md) file under the top-level docs/ folder, other than docs/specs/.
 """
 import json
 import os
@@ -50,7 +52,7 @@ DEFAULT_TEST_PATHS = [
     r"(Test|Tests|Spec|IT)\.(java|kt|scala)$",              # XTest.java, XSpec.scala
     r"(^|/)docs/specs/",                                    # the spec itself
 ]
-NOT_UNDER_DOCS = r"^(?!docs/(?!specs/))(?s:.*?)"  # the defaults skip docs/..., except docs/specs/
+NOT_DOCS_MARKDOWN = r"^(?!docs/(?!specs/)(?s:.*)\.md\Z)(?s:.*?)"  # the defaults skip docs/**/*.md, except docs/specs/
 TEST_PATHS_FILE = ".sdlc/test-paths"
 UTF8_BOM = b"\xef\xbb\xbf"
 
@@ -87,7 +89,7 @@ def test_patterns(project):
         if data.startswith(UTF8_BOM):
             data = data[len(UTF8_BOM):]  # a leading byte-order mark is not part of the first pattern
         patterns = []
-        for number, raw in enumerate(data.split(b"\n"), 1):
+        for number, raw in enumerate(data.splitlines(), 1):  # \n, \r\n and a lone \r, as text mode did
             try:
                 line = raw.decode("utf-8").strip()
             except UnicodeDecodeError:
@@ -100,7 +102,7 @@ def test_patterns(project):
                 raise BadTestPaths(f"is not a valid regular expression ({e})", number)
         if patterns:
             return patterns
-    return [re.compile(NOT_UNDER_DOCS + f"(?:{p})") for p in DEFAULT_TEST_PATHS]
+    return [re.compile(NOT_DOCS_MARKDOWN + f"(?:{p})") for p in DEFAULT_TEST_PATHS]
 
 
 def current_branch(cwd):
@@ -122,7 +124,6 @@ GIT_READ_ONLY = {"log", "show", "diff", "status", "blame"}
 SEPARATOR = re.compile(r"\|\||&&|[|;]")
 NOT_READ_ONLY_CHARS = set("$`<>()\n")
 SHOW_CHARS = re.compile(r"[A-Za-z0-9._/~^@ -]+")
-SCRIPT = re.compile(r"(?:~/|/|\.{1,2}/)?(?:[A-Za-z0-9._-]+/)*sdlc-tidy")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^@-]*")
 
 
@@ -184,28 +185,52 @@ def read_only_use(command):
     return True
 
 
-def show_run(command):
-    """Exception (b): exactly one plain `sdlc-tidy <slug> --show` run, optional --base <ref> and --allow-mixed."""
+def show_scripts():
+    """A3: the program words a --show run may use, compared as exact strings. Read at each call, so the guard
+    follows the HOME and CLAUDE_CONFIG_DIR it runs with, as sdlc-tidy's printed path does."""
+    scripts = {"sdlc-tidy", "~/.claude/bin/sdlc-tidy",
+               os.path.join(os.path.expanduser("~"), ".claude", "bin", "sdlc-tidy")}
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    if config:
+        scripts.add(os.path.join(os.path.abspath(os.path.expanduser(config)), "bin", "sdlc-tidy"))
+    return scripts
+
+
+def show_parts(command):
+    """Exception (b): exactly one plain `sdlc-tidy <slug> --show` run of the installed script, optional --base <ref>
+    and --allow-mixed. Returns (slug, base), with base "" when no --base is given, or None."""
     command = command.strip()
     if not SHOW_CHARS.fullmatch(command):
-        return False
+        return None
     words = command.split()
-    if not SCRIPT.fullmatch(words[0]):
-        return False
-    slug, seen, rest, i = None, [], words[1:], 0
+    if words[0] not in show_scripts():
+        return None
+    slug, base, seen, rest, i = None, "", [], words[1:], 0
     while i < len(rest):
         word = rest[i]
         if word in ("--show", "--allow-mixed") and word not in seen:
             seen.append(word)
         elif word == "--base" and word not in seen and i + 1 < len(rest) and NAME.fullmatch(rest[i + 1]):
             seen.append(word)
+            base = rest[i + 1]
             i += 1
         elif slug is None and NAME.fullmatch(word):
             slug = word
         else:
-            return False
+            return None
         i += 1
-    return slug is not None and "--show" in seen
+    return (slug, base) if slug is not None and "--show" in seen else None
+
+
+def show_run(command):
+    """Rule 4's exception (b): a plain --show run of the installed script."""
+    return show_parts(command) is not None
+
+
+def show_excepts(command, word):
+    """A3: the --show exception for rules 1, 2 and 5: a plain --show run whose --base value does not hold the word."""
+    parts = show_parts(command)
+    return parts is not None and not word.search(parts[1])
 
 
 def relative(path, project):
@@ -243,13 +268,13 @@ def pushes(command):
     """Rule 1: the word push, gh ... pr ... create/merge/new, or gh ... api ... pulls; unless excepted."""
     hit = any(PUSH_WORD.search(t) or after(t, GH_WORD, PR_WORD, PR_WRITE) or after(t, GH_WORD, API_WORD, PULLS_WORD)
               for t in word_texts(command))
-    return bool(hit) and not (read_only_use(command) or show_run(command))
+    return bool(hit) and not (read_only_use(command) or show_excepts(command, PUSH_WORD))
 
 
 def commits(command):
-    """Rules 2 and 5: the word commit in either text, unless plain read-only or a --show run."""
+    """Rules 2 and 5: the word commit in either text, unless plain read-only or an allowed --show run."""
     hit = any(COMMIT_WORD.search(t) for t in word_texts(command))
-    return bool(hit) and not (read_only_use(command) or show_run(command))
+    return bool(hit) and not (read_only_use(command) or show_excepts(command, COMMIT_WORD))
 
 
 def check(data):

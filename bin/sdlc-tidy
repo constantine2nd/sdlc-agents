@@ -574,12 +574,19 @@ def tidy_command():
     return q(os.path.join(os.path.abspath(os.path.expanduser(config)), "bin", "sdlc-tidy"))  # A2: absolute
 
 
+def standard_tracking(repo, remote):
+    """A3: True if <remote> fetches refs/heads/* into refs/remotes/<remote>/* (git's default refspec)."""
+    fetch = repo.git("config", "--get-all", f"remote.{remote}.fetch", check=False).stdout.split()
+    return any(f.lstrip("+") == f"refs/heads/*:refs/remotes/{remote}/*" for f in fetch)
+
+
 def push_target(repo, branch, remote):
-    """A1: the push always goes to the same branch name on <remote>. Returns (lease, tracked): the sha of
+    """A1: the push always goes to the same branch name on <remote>. Returns (lease, tracked, blind): the sha of
     refs/remotes/<remote>/<branch> (None: no tracking ref), and the other branch that branch.<branch>.merge names on
-    the same remote (None: no such branch), for the note. A2: none of this for a URL or path."""
+    the same remote (None: no such branch), for the note; blind is True when no remote-tracking ref can exist for the
+    push (A3), so the note N6 is printed. A2: no lease and no tracking note for a URL or path."""
     if looks_like_url(remote):
-        return None, None
+        return None, None, True
     merge = repo.git("config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
     upstream = repo.git("config", "--get", f"branch.{branch}.remote", check=False).stdout.strip()
     if merge.startswith("refs/heads/"):
@@ -591,7 +598,8 @@ def push_target(repo, branch, remote):
     tracked = name if upstream == remote and name and name != branch else None
     tracking = repo.git("rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}", check=False)
     lease = tracking.stdout.strip() if tracking.returncode == 0 and tracking.stdout.strip() else None
-    return lease, tracked
+    blind = repo.ok("config", "--get", f"remote.{remote}.url") and not standard_tracking(repo, remote)
+    return lease, tracked, bool(blind) and lease is None
 
 
 def remote_tag_state(repo, remote, tag):
@@ -640,7 +648,7 @@ def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note)
     n = repo.out("rev-list", "--count", f"{base}..refs/tags/{tag}", "--")
     m = repo.out("rev-list", "--count", f"{base}..refs/heads/{branch}", "--")
     remote = push_remote(repo, branch)
-    lease, tracked = push_target(repo, branch, remote)
+    lease, tracked, blind = push_target(repo, branch, remote)
     lines = [header, ""]
     lines += graph(repo, [f"refs/heads/{branch}", f"refs/tags/{tag}"], base, raw_only)
     lines += ["", f"  {n} commits → {m}", f"  {files_line}", f"  {tests_line}", "",
@@ -663,6 +671,10 @@ def after_view(ctx, base, plan, tidy_shas, header, files_line, tests_line, note)
         lines.append(f"  note: {branch} tracks {remote}/{tracked}; the push above goes to {remote}/{branch} instead")
     if note and lease:
         lines.append(f"  note: {remote}/{branch} still has the raw history; the push above replaces it")
+    if blind:
+        raw = repo.out("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
+        lines.append(f"  note: {remote} may still have the raw history; if the push above is refused, use git push "
+                     f"{q(f'--force-with-lease=refs/heads/{branch}:{raw}')} {q(remote)} {refspec}")
     state, other = remote_tag_state(repo, remote, tag) if note else ("show", None)
     if state != "remote":
         status = {"local": f"{tag} exists only in this clone",

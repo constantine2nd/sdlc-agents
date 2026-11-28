@@ -93,15 +93,16 @@ main session:
   A command that has the word `push`, `commit` (for the agents that may not commit, and on main or master), `rebase`
   or `sdlc-tidy`, the word `git` followed later by `pull`, `gh` … `pr` … `create`/`merge`/`new`, or
   `gh` … `api` … `pulls` is denied unless it is a plain read-only command (such as `cat`, `grep` or `git log`) or a
-  plain `--show` run. Over-blocking is on purpose: `git stash push`, `git commit-graph`, a commit message that
-  mentions push, rebase or sdlc-tidy, and a test run whose path or argument holds the word `push` or `commit`
-  (`go test ./internal/push/...`) are denied too. It denies the implementer any edit to test files or `docs/specs/`.
-  Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …), which never match a
-  path under the top-level `docs/` folder other than `docs/specs/`, so the implementer may edit `docs/testing/*.md`;
-  a project can list its own regular expressions in `.sdlc/test-paths`, used as written (a leading UTF-8 byte-order
-  mark is ignored). The guard fails closed: if `.sdlc/test-paths` cannot be used (an invalid regular expression,
-  not UTF-8, unreadable, or not a file), every edit by the implementer is denied, with the file and line in the
-  reason, and any other error while checking an sdlc agent's call denies it as a "guard error".
+  plain `--show` run of the installed script. Over-blocking is on purpose: `git stash push`, `git commit-graph`, a
+  commit message that mentions push, rebase or sdlc-tidy, and a test run whose path or argument holds the word `push`
+  or `commit` (`go test ./internal/push/...`) are denied too. It denies the implementer any edit to test files or
+  `docs/specs/`. Test paths have sensible defaults (test folders, `*.test.*`, `*_test.go`, `*Test.java`, …), which
+  never match a Markdown (`.md`) file under the top-level `docs/` folder other than `docs/specs/`, so the implementer
+  may edit `docs/testing/*.md`; a project can list its own regular expressions in `.sdlc/test-paths`, used as
+  written (a leading UTF-8 byte-order mark is ignored). The guard fails closed: if `.sdlc/test-paths` cannot be used
+  (an invalid regular expression, not UTF-8, unreadable, or not a file), every edit by the implementer is denied,
+  with the file and line in the reason, and any other error while checking an sdlc agent's call denies it as a
+  "guard error".
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
   `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
   verdict and the first line of its report. It never blocks the agent from stopping.
@@ -229,20 +230,25 @@ design the test suite
 ## What it does not do yet
 
 - The guard sees tool calls, not intent: an agent could still change a test through a shell command (`sed -i`) instead
-  of the Edit tool, because rule 3 covers only the edit tools, not writes through Bash. `.sdlc/test-paths` itself is
-  not a test path, so the implementer may edit it. The reviewer's check and the person at the gate are the second
-  line.
+  of the Edit tool, because rule 3 covers only the edit tools, not writes through Bash. Rule 3 also compares paths as
+  written, without resolving symlinks, so an edit through a symlink (`docs/t` pointing at `../tests`) is not seen as
+  a test edit. `.sdlc/test-paths` itself is not a test path, so the implementer may edit it. The reviewer's check and
+  the person at the gate are the second line.
 - The rule that denies `rebase`, `pull` and `sdlc-tidy` is a word match, not a shell parser, so it can be got around: a
-  word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, a glob
-  that drops a letter, or a file the agent wrote itself and named `sdlc-tidy` (the `--show` exception trusts the name).
-  The reviewer and the person at the gate are the second line here too.
+  word built at run time (`${A}base`, `printf … | sh`), a script or git alias that rebases without naming it, or a
+  glob that drops a letter. The `--show` exception accepts only `sdlc-tidy`, `~/.claude/bin/sdlc-tidy`,
+  `$HOME/.claude/bin/sdlc-tidy` and `$CLAUDE_CONFIG_DIR/bin/sdlc-tidy`, and trusts whatever file is there, so a file
+  the agent put on the `PATH` or over the installed script as `sdlc-tidy` still runs. The reviewer and the person at
+  the gate are the second line here too.
 - The rules for `push` and `commit` are word matches of the same kind as the rule above, with the same limits: a
   word built at run time, an alias (`git ci`) or a script that commits or pushes without naming it, and commands
   that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught. Also not caught,
   because the word is not whole in the command text: brace expansion inside the word (`git co{m,}mit`), and `$'\x…'`
   escapes or `${X}` inside it. A backslash-newline or `$'…'`/`$"…"` inside the word is caught: the guard removes
   line continuations and a `$` before a quote before it looks for words, and it also reads the text with every
-  newline kept, so a backslash that ends a comment cannot hide the next line. Rule 1 catches `gh pr new` and every
+  newline kept, so a backslash that ends a comment does not glue the next line's first word onto the comment. Still
+  missed: a word split by a real continuation right after such a comment, at the start of a line or as an array
+  element (a `# x\` line, then `git pu\` and `ll` on the next two lines). Rule 1 catches `gh pr new` and every
   `gh api … pulls` call, reads included, but not a pull request opened through `gh api graphql`, and not
   `gh repo sync`, `gh pr reopen`, or `gh api -X POST`/`PATCH` (or `-f`/`-F`) calls to other endpoints. Quotes and
   backslashes that only wrap a whole word do not help, nor do git's own options, because only the word counts.
