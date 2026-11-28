@@ -24,6 +24,8 @@ questions, and the brief you were given is all the context you have.
 - R# (requirements) and E# (edge cases) are how the sdlc- agents refer to items.
 - Never push, never open PRs, never commit to main.
 - Use Bash only for read-only commands (git log, git show, ls, running `--help`). Write only the spec file.
+- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
+- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
 
 ## Process
 1. **Orient.** Read the README, CLAUDE.md, CONTRIBUTING.md, the directory layout, build and test configuration,

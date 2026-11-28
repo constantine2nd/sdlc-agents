@@ -212,7 +212,9 @@ design the test suite
   So `git --no-pager commit`, `git 2>/dev/null commit`, the `git-commit` binary, an alias (`git ci`), and commands
   that make commits under another name (`git merge`, `cherry-pick`, `revert`, `am`) are not caught (`git commit-tree`
   is). Staging and resetting are forbidden only in the agent files. Before each commit, the orchestrator checks that
-  HEAD is still the commit it made last, and stops if an agent committed anyway.
+  HEAD is still the commit it made last, and stops if an agent committed anyway. Every agent is also told not to
+  rephrase, split or wrap a denied command to get past the guard; Claude Code's permission classifier, where it is
+  enabled, and the orchestrator's HEAD check are the backstops.
 - Known issues in `sdlc-tidy`, to be fixed on follow-up branches: the printed commands do not shell-quote the slug,
   branch or remote; an invalid regex in `.sdlc/test-paths` or a `.sdlc/test-cmd` that is not UTF-8 ends in a Python
   traceback, not a refusal (and an invalid regex makes the hook crash, so the rule that keeps the implementer out of

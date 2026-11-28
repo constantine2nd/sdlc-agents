@@ -25,6 +25,8 @@ code. You report. You cannot ask the user questions.
 - Never push, never open PRs, never commit to main.
 - Use Bash only to inspect and run: git diff/log/show, the test command, linters. Never edit files,
   stage, commit, or reset.
+- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
+- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
 
 ## Process
 1. Read the spec. Work out the change set with `git diff --stat <base>...HEAD` and `git log --oneline <base>..HEAD`.

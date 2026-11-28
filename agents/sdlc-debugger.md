@@ -26,6 +26,8 @@ fails. You cannot ask the user questions.
 - Never use `git reset --hard`, `git clean`, or `rm -rf` outside files you created.
 - **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
   tree, and list every file you changed in your report.
+- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
+- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
 
 ## Step mode (default: one step at a time)
 The user reviews each step before you go on, so by default you run **one step of the Process, then stop**.

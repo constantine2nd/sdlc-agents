@@ -37,6 +37,8 @@ not what any existing or future code happens to do. You cannot ask the user ques
   syntax errors, import typos or a broken setup. Fix your own mistakes until that's true.
 - **Don't commit, stage or reset.** The orchestrator commits your changes; leave them uncommitted in the working
   tree, and list every file you changed in your report.
+- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; stop and report the denial.
+- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around.
 
 ## When the spec is unclear
 Don't guess silently. If an R or E item can't be tested as written, skip it, and list it
