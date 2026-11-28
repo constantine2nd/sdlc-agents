@@ -22,6 +22,7 @@ RULES = "## Rules"
 PROCESS = "## Process"
 FINAL_REPORT = "## Final report (your reply)"
 STEP_REPORT = "### Step report (your reply after each step, instead of the Final report)"
+STEP_MODE = "## Step mode (default: one step at a time)"
 GROUND_RULE_LINE = "- Never push, never open PRs, never commit to main."
 
 # Prose test patterns (Design, R2): a list item that starts with "Commit", "one commit", "commit on/the/it/them/your".
@@ -36,10 +37,12 @@ LOOKUP = (r"git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<
           r"'$2 == want { print $1 }'")
 LOOKUP_RE = re.compile(r"`(git log --format='%H%x09%s' <base>\.\.HEAD -- \| awk [^`\n]*)`")
 
-# Amendment 1 (R25, R26): every agent is told not to work around a guard denial.
-GUARD_RULE = ("- If the guard denies a command, do not rephrase, split or wrap it to get past the guard; "
+# Amendment 1 (R25, R26): every agent is told not to work around a guard denial. Amendment 2 replaced both lines.
+GUARD_RULE = ("- If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; "
               "stop and report the denial.")
-GUARD_RULE_READ = "- Using the Read, Grep or Glob tool instead of a denied read-only command is not a work-around."
+GUARD_RULE_READ = ("- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and "
+                   "not a work-around; carry on.")
+GUARD_RULE_A1_TEXTS = ("split or wrap it to get past the guard", "- Using the Read, Grep or Glob tool")  # gone in A2
 GUARD_RULE_LINES = (GUARD_RULE, GUARD_RULE_READ)  # in this order, on adjacent lines
 GUARD_RULE_SECTION = {
     "sdlc-analyst": "## Ground rules (shared by all sdlc- agents)",
@@ -118,26 +121,32 @@ class AgentFiles(unittest.TestCase):
         self.assertIn(STEP_REPORT, text.splitlines())
         self.assertIn(UNCOMMITTED, section(text, STEP_REPORT), "sdlc-debugger: step report")
 
-    def test_debugger_hands_over_instead_of_committing(self):  # Covers: R4
+    def test_debugger_hands_over_instead_of_committing(self):  # Covers: R4, E32 (A2)
         text = agent("sdlc-debugger")
         process = section(text, PROCESS)
-        for phrase in ("8. **Hand over.** Change nothing.", "regression-test files (step 4)", "fix files (step 5)",
-                       "The orchestrator commits the test first, then the fix."):
+        for phrase in ("8. **Hand over.** Change nothing.", "regression-test files (step 4)",
+                       "fix files (steps 5 and 6)", "The orchestrator commits the test first, then the fix."):
             self.assertIn(phrase, process)
         self.assertNotIn("8. **Commit**", process)
         self.assertIn("none for steps 1–3, 7 and 8", section(text, STEP_REPORT))
+        self.assertIn(STEP_MODE, text.splitlines())
+        step_mode = section(text, STEP_MODE)
+        self.assertIn("Code changes are allowed only in steps 4, 5 and 6", step_mode)
+        self.assertIn("in step 6 only what verifying the fix needs", step_mode)
 
     def test_api_contract_still_commits(self):  # Covers: R5
         text = agent("sdlc-api-contract")
         self.assertIn("7. **Commit** on the current branch", text)
         self.assertNotIn(RULE, collapse(text))
 
-    def test_every_agent_is_told_not_to_work_around_the_guard(self):  # Covers: R25, R5, E24, E25 (A1)
+    def test_every_agent_is_told_not_to_work_around_the_guard(self):  # Covers: R25, R5, E24, E25 (A1, A2)
         names = sorted(n[:-len(".md")] for n in os.listdir(os.path.join(ROOT, "agents")) if n.endswith(".md"))
         self.assertEqual(names, sorted(GUARD_RULE_SECTION), "every agent file needs an entry in GUARD_RULE_SECTION")
         for name in names:
             with self.subTest(agent=name):
                 text = agent(name)
+                for old in GUARD_RULE_A1_TEXTS:  # A2 replaced the A1 lines in place
+                    self.assertFalse(old in text, f"{name}: still has the A1 text {old!r}")
                 lines = text.splitlines()
                 for line in GUARD_RULE_LINES:  # whole lines: not wrapped, no leading spaces
                     self.assertEqual(lines.count(line), 1, f"{name}: {line!r} must be a whole line, exactly once")
@@ -162,7 +171,8 @@ class Pipeline(unittest.TestCase):
         self.assertIn(anchor, text)
         self.assertLess(text.index(phrase), text.index(anchor), f"{phrase!r} must come before {anchor!r}")
 
-    # Covers: R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, E1, E2, E4, E5, E6, E8, E10, E12, E18, E19, E22, E23
+    # Covers: R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R28, E1, E2, E4, E5, E6, E8, E10, E12, E18, E19, E22,
+    # E23, E35, E37
     def test_commits_section(self):
         text = read("PIPELINE.md")
         lines = text.splitlines()
@@ -171,26 +181,37 @@ class Pipeline(unittest.TestCase):
         for phrase in (
                 "`spec: <slug>`", "`tests: <slug>`", "`feat: <slug>`", "`fix: <slug>`", "`docs: <slug>`",  # R9
                 "with a fixed subject and no body",  # R9
-                "letters, digits, `.`, `_` and `-`, stop and ask me for one",  # R9, E18
+                "starts with a letter or digit",  # R9, E18 (A2)
+                "has only letters, digits, `.`, `_` and `-`",  # R9, E18 (A2)
+                '`git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds',  # R9, E18 (A2)
+                "stop and ask me for one",  # R9, E18 (A2)
                 "Commit a stage when the pipeline moves past it",  # R10
                 "leave that work uncommitted",  # R10, E23
                 "never an empty one",  # R10, E1, E2
                 "Never `git add -A`, `git add .` or `git commit -a`",  # R11
-                "lists exactly the files the agent's report lists",  # R12, E5
+                "lists exactly the reported files that are not committed yet",  # R12, E5 (A2)
                 "HEAD is still the commit you made last",  # R12, E6
+                "after a tidy: the new branch tip",  # R12, E37 (A2)
                 "never rewrite or drop a commit you didn't make",  # R12, E6
                 "`git commit --fixup=<hash>`",  # R13
                 "a spec update",  # R13, E8
                 "A role's first change is always its stage commit",  # R13, E1
                 "None or more than one: stop and show me",  # R14, E4
                 "makes the later fold conflict",  # R15, E19
-                "Commit it as one fixup only if I say so",  # R16, E22
+                "Roles by path",  # R28 (A2)
+                "a file name starting with `README` or `CHANGELOG` in any folder",  # R28 (A2)
+                "other `*.md` files included",  # R28, E35 (A2)
+                "A file outside its agent's role broke that agent's rules",  # R16, R28, E22 (A2)
                 "`--allow-mixed`",  # R16, E22
                 "~/.claude/bin/sdlc-tidy <slug> --show",  # R17
                 "never use `--no-verify`",  # R18, E12
                 "the guard still denies it",  # R18, E10
         ):
             self.assertIn(phrase, commits)
+        for gone in ("letters, digits, `.`, `_` and `-`, stop and ask me for one",  # A2: replaced
+                     "lists exactly the files the agent's report lists",
+                     "Commit it as one fixup only if I say so"):
+            self.assertNotIn(gone, commits)
         found = lookup_commands()
         self.assertEqual(found, [LOOKUP], "PIPELINE.md must give the lookup command (R14) exactly once, on one line")
         self.assertIn(LOOKUP, commits)
@@ -198,12 +219,14 @@ class Pipeline(unittest.TestCase):
         self.assertLess(lines.index("### Commits"), lines.index("### Feature pipeline"),
                         "'### Commits' must come before '### Feature pipeline'")
 
-    def test_feature_pipeline_commit_points(self):  # Covers: R10, R11, R13, R19, R21, E3, E7, E9
+    def test_feature_pipeline_commit_points(self):  # Covers: R10, R11, R13, R19, R21, R28, E3, E7, E9, E36
         feature = section(read("PIPELINE.md"), "### Feature pipeline")
         self.assertAfter(feature, "commit `spec: <feature-slug>`", "GATE 2")  # R10
         self.assertAfter(feature, "then commit `tests: <feature-slug>`", "fail for the right reason")  # R10, E7
         self.assertIn("commit `feat: <feature-slug>`", feature)  # R10
         self.assertIn("with no file in both", feature)  # R11, E3
+        self.assertIn("every test-writer file in the tests role and no implementer file in the spec or tests role",
+                      feature)  # R11, R28, E36 (A2)
         self.assertBefore(feature, "`git status --porcelain --untracked-files=all` prints nothing",
                           "- sdlc-reviewer:")  # R19
         self.assertIn("a fixup of `feat: <feature-slug>`", feature)  # R13
@@ -212,21 +235,33 @@ class Pipeline(unittest.TestCase):
         self.assertIn("outside the repository", feature)  # R21, E9
         self.assertIn("each fixup folds into its own stage", feature)  # R21
 
-    def test_bug_pipeline_commit_points(self):  # Covers: R19, R20, E20, E21
+    def test_bug_pipeline_commit_points(self):  # Covers: R19, R20, R29, E20, E21, E31, E32, E33, E34, E38
         bug = section(read("PIPELINE.md"), "### Bug pipeline")
-        for phrase in ("siblings, hand-over", "`tests: <slug>` once step 4 is done", "`fix: <slug>` once step 6 is done",
+        for phrase in ("siblings, hand-over", "`tests: <slug>` once step 4 is done",
+                       "`fix: <slug>` once step 6 is done",
+                       "(the code files from steps 4 to 6)",  # R20, E32, E38 (A2)
+                       "(the tests files changed so far)",  # R20, E33 (A2)
+                       "`<stem>-fix`, `<stem>-fix-2`",  # R29, E31 (A2)
+                       "the tag `sdlc/<candidate>/raw` does not exist",  # R29, E31 (A2)
+                       "no subject `<prefix>: <candidate>`",  # R29, E31 (A2)
+                       "A change to a file that is already in a commit is a fixup of that commit's role",  # E32 (A2)
+                       "If no step-4 file is a tests file, stop and show me",  # E34 (A2)
+                       "A spec file changed by the debugger: stop and show me",  # R20 (A2)
                        "my go-ahead at a step gate", "or from the step-8 hand-over",
-                       "A file in both lists: stop and show me", "on a clean tree as in feature step 5",
+                       "A file in both hand-over lists: stop and show me",  # E20 (A2)
+                       "on a clean tree as in feature step 5",
                        "test files of `tests: <slug>`", "the tidy as in feature step 8"):
             self.assertIn(phrase, bug)
         self.assertNotIn("siblings, commit", bug)
+        self.assertNotIn("`*.md` and files under `docs/`", bug)  # A2: roles by path instead
+        self.assertNotIn("the step-5 files that are not documentation", bug)  # A2
 
     def test_throughout_names_an_agent_commit(self):  # Covers: R21, E6
         self.assertIn("or an agent committed", section(read("PIPELINE.md"), "### Throughout"))
 
 
 class Readme(unittest.TestCase):
-    def test_readme_describes_commit_ownership(self):  # Covers: R22
+    def test_readme_describes_commit_ownership(self):  # Covers: R22, R27 (A2)
         text = read("README.md")
         hooks = section(text, "## Hooks and run log")
         for phrase in ("every sdlc agent except sdlc-api-contract", "git rebase", "--show"):
@@ -240,8 +275,12 @@ class Readme(unittest.TestCase):
         self.assertNotIn("siblings, commit", agents)
         self.assertNotIn("until the agents stop committing", text)  # K1 removed
         limits = section(text, "## What it does not do yet")
-        self.assertIn("`git --no-pager commit`", limits)
-        self.assertIn("(`git commit-tree` is)", limits)
+        for phrase in ("The rules that deny `git push` and `git commit` match `git`, then only git's own options",  # A2
+                       "with quoted values",  # A2
+                       "`git 2>/dev/null commit`",  # A2
+                       "(`git commit-tree` is)"):
+            self.assertIn(phrase, limits)
+        self.assertNotIn("`git --no-pager commit`", limits)  # A2: now caught, so no longer a limit
 
     def test_readme_says_agents_do_not_work_around_a_denial(self):  # Covers: R26, E24 (A1)
         limits = section(read("README.md"), "## What it does not do yet")

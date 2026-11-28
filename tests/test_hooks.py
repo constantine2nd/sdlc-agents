@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
@@ -12,8 +13,10 @@ RUN_LOG = os.path.join(ROOT, "hooks", "run_log.py")
 
 
 def run(script, payload, env=None):
+    # commit-ownership R30: GIT_ENV (defined below, read at call time), so a GIT_DIR in the caller's shell cannot
+    # change a decision.
     out = subprocess.run([sys.executable, script], input=json.dumps(payload), capture_output=True, text=True,
-                         env=dict(os.environ, **(env or {})), timeout=20)
+                         env=dict(GIT_ENV, **(env or {})), timeout=20)
     return out
 
 
@@ -145,6 +148,60 @@ class GuardBash(unittest.TestCase):
                     self.assertEqual(self.bash(command, agent, cwd=repo), "deny", f"{agent}: {command!r}")
                     self.assertEqual(self.bash_reason(command, agent, cwd=repo), COMMIT_REASON.format(agent),
                                      f"{agent}: {command!r}")
+
+    # commit-ownership Amendment 2 (R27): rules 1, 2 and 5 see git's own options before the command, quoted values
+    # (spaces included) and long options too.
+    QUOTED_COMMITS = (
+        'git -C "/home/u/Marko Milic/CV" commit -m x', "git -C '/a b' commit -m x", r"git -C /a\ b commit -m x",
+        'git -c user.name="A B" commit -m x', "git -c 'user.name=A B' commit -m x", 'git -c a=b -C "/x y" commit',
+        'git --git-dir="/a b/.git" --work-tree "/a b" commit -m x', "git --git-dir /x/.git commit",
+        "git --namespace=n commit", "git --no-pager commit -m x", "git -p commit", 'cd x && git -C "/a b" commit -m y')
+
+    def test_commit_with_quoted_or_long_git_options_is_denied(self):  # Covers: R27, R6, E26 (commit-ownership A2)
+        with GitRepo("feature/x") as repo:
+            for agent in GOVERNED:
+                for command in self.QUOTED_COMMITS:
+                    self.assertEqual(self.bash(command, agent, cwd=repo), "deny", f"{agent}: {command!r}")
+                    self.assertEqual(self.bash_reason(command, agent, cwd=repo), COMMIT_REASON.format(agent),
+                                     f"{agent}: {command!r}")
+            for command in self.QUOTED_COMMITS:
+                self.assertIsNone(self.bash(command, "sdlc-api-contract", cwd=repo), f"sdlc-api-contract: {command!r}")
+
+    def test_commit_on_main_with_quoted_git_options_is_denied(self):  # Covers: R27, R7, E27 (commit-ownership A2)
+        commands = ('git -C "/a b" commit -m x', 'git -c user.name="A B" commit -m x', "git --no-pager commit -m x")
+        with GitRepo("main") as repo:
+            for agent in ("sdlc-implementer", "sdlc-api-contract"):
+                for command in commands:
+                    self.assertEqual(self.bash(command, agent, cwd=repo), "deny", f"{agent}: {command!r}")
+                    self.assertEqual(self.bash_reason(command, agent, cwd=repo),
+                                     f"{agent} may not commit on main. Stop and report: work happens on a feature "
+                                     "branch.", f"{agent}: {command!r}")
+
+    def test_push_with_quoted_or_long_git_options_is_denied(self):  # Covers: R27, E28 (commit-ownership A2)
+        commands = ('git -C "/a b" push', 'git -c x="a b" push origin', "git --no-pager push",
+                    'git --git-dir "/a b/.git" push')
+        with GitRepo("feature/x") as repo:
+            for agent in self.SDLC_AGENTS:
+                for command in commands:
+                    self.assertEqual(self.bash(command, agent, cwd=repo), "deny", f"{agent}: {command!r}")
+                    self.assertTrue(self.bash_reason(command, agent, cwd=repo).startswith(f"{agent} may not push"),
+                                    f"{agent}: {command!r}")
+
+    def test_git_options_before_other_commands_pass(self):  # Covers: R27, E29 (commit-ownership A2)
+        commands = ('git -C "/a b" status', 'git -C "/a b" log --format=commit',
+                    'git -c user.name="A B" log --grep commit', "git --no-pager log", "git stash push -m wip")
+        with GitRepo("feature/x") as repo:
+            for agent in GOVERNED:
+                for command in commands:
+                    self.assertIsNone(self.bash(command, agent, cwd=repo), f"{agent}: {command!r}")
+
+    def test_foreign_git_dir_does_not_change_the_decision(self):  # Covers: R30, E30 (commit-ownership A2)
+        with GitRepo("main") as main_repo, GitRepo("feature/x") as feature_repo:
+            # A GIT_DIR in the developer's shell, pointing at a repository on main, must not reach the guard.
+            with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(main_repo, ".git")}):
+                self.assertIsNone(self.bash("git commit -m x", "sdlc-api-contract", cwd=feature_repo))
+                self.assertEqual(self.bash_reason("git commit -m x", "sdlc-implementer", cwd=feature_repo),
+                                 COMMIT_REASON.format("sdlc-implementer"))
 
     # Rule 4 (docs/specs/tidy-history.md, R21 as of Amendment 2): a strict word rule. A command that mentions rebase,
     # sdlc-tidy or git ... pull is denied unless it is a plain read-only use or a plain `sdlc-tidy <slug> --show` run.
