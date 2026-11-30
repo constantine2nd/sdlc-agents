@@ -1,0 +1,50 @@
+# Process proposals
+
+Collected on 1 December 2026 from the Known issues of four pipeline runs in `transcribe-android` (read-aloud feature,
+increments 1, 2a, 2b, 2c). Each item names its sources: the spec in `transcribe-android/docs/specs/` and its K number.
+Nothing here is applied yet; each item is a separate change.
+
+Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `article-tts-voice-list.md` (voice-list),
+`article-tts-try-trim.md` (try-trim).
+
+## PIPELINE.md
+
+1. **Start the session in the target repository**, or pass the repository path to everything that reads git state.
+   With the session in another folder (`novinarstvo`), the guard named the wrong branch, /code-review looked in the
+   wrong repository, and the reviewer's `git-fold-fixups --show` was refused. (core K11, presets K11, try-trim K8)
+2. **Call /code-review with the repository path and read-only:** "do not check out, switch or stash; use `git show` /
+   `git diff`", or run it in its own worktree. It once switched branches while sdlc-reviewer worked in the same tree.
+   (try-trim K4, K9; voice-list K5 confirms the path part works)
+3. **Fix round:** nits go to Known issues by default; only important findings and the reviewer's FAILs are fixed.
+   (core K12; later runs needed 1–2 rounds instead of 3)
+4. **Analyst brief:** include the paths of reference scripts outside the repository. (presets K13)
+
+## Guard (`hooks/sdlc-agents/guard.py`)
+
+5. **Word match:** do not match inside heredoc bodies and string literals, and name Write/Edit in the denial message.
+   Five denials in four runs: "commit" in test file content, `waits.push`, `opts.push`, `.push(` in a grep and in a
+   `node -e`. (core K1, presets K4, try-trim K5)
+6. **Branch check:** read the branch from the repository the command works in, not the session's folder. (core K11)
+7. **`git-fold-fixups --show` chained with `;`** is refused: allow a read-only chain, or say in the agent files to run
+   it as a single command. (presets K10)
+
+## Agent files
+
+8. **sdlc-spec-writer:** implementation steps never assign files under the test paths to the implementer (it conflicts
+   with the parallel test-writer/implementer split). (presets K12)
+9. **sdlc-spec-writer:** check a new rule against the existing R#/E# it touches before writing it; a rule added in a
+   final round contradicted R16. (try-trim K10)
+10. **sdlc-test-writer:** use `String.fromCodePoint` for invisible characters; the Write tool turns `\u` escapes into
+    raw characters. (core K14)
+11. **sdlc-doc-writer:** check each stated fact (keys, limits, labels) against the code, or list what was not checked.
+    (voice-list K6; it worked in try-trim)
+
+## Tools
+
+12. **`bin/pipeline-runs`:** take the verdict only from sdlc-reviewer reports; it showed the analyst as FAIL.
+    (try-trim K11)
+
+## Project (not this repository)
+
+13. **`transcribe-android/CLAUDE.md`:** allow a pipeline branch squashed to `main` with one imperative subject, as done
+    in all four runs. (core K13)
