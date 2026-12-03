@@ -43,8 +43,12 @@ GUARD_RULE = ("- If the guard denies a command, do not rephrase, split or wrap i
               "stop and report the denial.")
 GUARD_RULE_READ = ("- Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and "
                    "not a work-around; carry on.")
+GUARD_RULE_EDIT = ("- A file change the guard denied only because a word in the command matched (such as "
+                   "`history.push` in a script) may be made with the Edit or Write tool instead, if you have it and "
+                   "the file is yours to change; that is not a work-around: report the denial and carry on. A push, "
+                   "commit, pull request, rebase or pull is never reached another way.")
 GUARD_RULE_A1_TEXTS = ("split or wrap it to get past the guard", "- Using the Read, Grep or Glob tool")  # gone in A2
-GUARD_RULE_LINES = (GUARD_RULE, GUARD_RULE_READ)  # in this order, on adjacent lines
+GUARD_RULE_LINES = (GUARD_RULE, GUARD_RULE_READ, GUARD_RULE_EDIT)  # in this order, on adjacent lines
 GUARD_RULE_SECTION = {
     "sdlc-analyst": "## Ground rules (shared by all sdlc- agents)",
     "sdlc-spec-writer": "## Ground rules (shared by all sdlc- agents)",
@@ -162,12 +166,12 @@ class AgentFiles(unittest.TestCase):
                 for line in GUARD_RULE_LINES:  # whole lines: not wrapped, no leading spaces
                     self.assertEqual(lines.count(line), 1, f"{name}: {line!r} must be a whole line, exactly once")
                 after = lines.index(GUARD_RULE) + 1
-                self.assertEqual(lines[after:after + 1], [GUARD_RULE_READ],
-                                 f"{name}: the two lines must be adjacent, GUARD_RULE first")
+                self.assertEqual(lines[after:after + 2], [GUARD_RULE_READ, GUARD_RULE_EDIT],
+                                 f"{name}: the three lines must be adjacent, in GUARD_RULE_LINES order")
                 heading = GUARD_RULE_SECTION[name]
                 self.assertIn(heading, lines, name)
-                self.assertIn(GUARD_RULE + " " + GUARD_RULE_READ, section(text, heading),
-                              f"{name}: the two lines must be under {heading!r}")
+                self.assertIn(" ".join(GUARD_RULE_LINES), section(text, heading),
+                              f"{name}: the three lines must be under {heading!r}")
                 for line in GUARD_RULE_LINES:
                     self.assertEqual(collapse(text).count(line), 1, f"{name}: {line!r} must appear exactly once")
 
