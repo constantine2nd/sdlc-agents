@@ -294,7 +294,8 @@ design the test suite
   the agent files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and
   stops if an agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to
   get past the guard, or reach its effect another way; Claude Code's permission classifier, where it is enabled, and
-  the orchestrator's HEAD check are the backstops. Details:
+  the orchestrator's HEAD check are the backstops. A file change denied only by a word match (`history.push` in
+  a script) may be made with the Edit or Write tool instead, which the guard still checks. Details:
   [docs/specs/followups-guard-tidy.md](docs/specs/followups-guard-tidy.md), "Still not caught", and
   [docs/specs/commit-ownership.md](docs/specs/commit-ownership.md), "Known issues".
 - `git-fold-fixups`'s one network check leaves credential helpers and `SSH_ASKPASS` alone, so private remotes keep working,

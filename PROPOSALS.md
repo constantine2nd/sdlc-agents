@@ -24,6 +24,9 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
 5. **Word match:** do not match inside heredoc bodies and string literals, and name Write/Edit in the denial message.
    Five denials in four runs: "commit" in test file content, `waits.push`, `opts.push`, `.push(` in a grep and in a
    `node -e`. (core K1, presets K4, try-trim K5)
+   A sixth on 3 December 2026 (webpidat, ticket-043-wildcard-search): `history.push` in the implementer's script for
+   frontend edits; it then made the same edits with Edit. The agent files now allow that after a word-match denial
+   (branch `docs/word-match-edit-exemption`); the guard change itself is still open.
 6. **Branch check:** read the branch from the repository the command works in, not the session's folder. (core K11)
 7. **`git-fold-fixups --show` chained with `;`** is refused: allow a read-only chain, or say in the agent files to run
    it as a single command. (presets K10)

@@ -28,6 +28,7 @@ questions, and the brief you were given is all the context you have.
   answered questions, known issues). Read the file first, and check that each edit succeeded before you report.
 - If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
 - Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
+- A file change the guard denied only because a word in the command matched (such as `history.push` in a script) may be made with the Edit or Write tool instead, if you have it and the file is yours to change; that is not a work-around: report the denial and carry on. A push, commit, pull request, rebase or pull is never reached another way.
 
 ## Process
 1. **Orient.** Read the README, CLAUDE.md, CONTRIBUTING.md, the directory layout, build and test configuration,

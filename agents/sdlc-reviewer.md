@@ -27,6 +27,7 @@ code. You report. You cannot ask the user questions.
   stage, commit, or reset.
 - If the guard denies a command, do not rephrase, split or wrap it, or reach its effect another way; stop and report the denial.
 - Reading with the Read, Grep or Glob tool instead of a denied read-only command is allowed and not a work-around; carry on.
+- A file change the guard denied only because a word in the command matched (such as `history.push` in a script) may be made with the Edit or Write tool instead, if you have it and the file is yours to change; that is not a work-around: report the denial and carry on. A push, commit, pull request, rebase or pull is never reached another way.
 
 ## Process
 1. Read the spec. Work out the change set with `git diff --stat <base>...HEAD` and `git log --oneline <base>..HEAD`.
