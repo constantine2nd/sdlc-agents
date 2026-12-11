@@ -14,7 +14,15 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
    wrong repository, and the reviewer's `git-fold-fixups --show` was refused. (core K11, presets K11, try-trim K8)
 2. **Call /code-review with the repository path and read-only:** "do not check out, switch or stash; use `git show` /
    `git diff`", or run it in its own worktree. It once switched branches while sdlc-reviewer worked in the same tree.
-   (try-trim K4, K9; voice-list K5 confirms the path part works)
+   (try-trim K4, K9; voice-list K5 confirms the path part works) **Done in part** (branch `docs/parallel-rule`):
+   step 5 says /code-review only reads, and HEAD, branch and status are checked after both reviews. The repository
+   path part is still open.
+2a. **Parallel test writer and implementer in one tree.** In attested-capture the implementer once built against
+    half-written tests, and the test writer could not run `tools/verify-m2.sh` because the stack was the
+    implementer's; the Secure-cookie login bug then cost a round. (attested-capture m2-enrollment-backend retro item
+    3) **Done** (branch `docs/parallel-rule`): parallel only when no test needs the shared stack, the implementer
+    builds only production code meanwhile, and otherwise the test writer goes first and runs its own tests. Separate
+    worktrees were left out: copying files back between trees adds work and risk.
 3. **Fix round:** nits go to Known issues by default; only important findings and the reviewer's FAILs are fixed.
    (core K12; later runs needed 1–2 rounds instead of 3)
 4. **Analyst brief:** include the paths of reference scripts outside the repository. (presets K13)
@@ -46,7 +54,8 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
 ## Agent files
 
 8. **sdlc-spec-writer:** implementation steps never assign files under the test paths to the implementer (it conflicts
-   with the parallel test-writer/implementer split). (presets K12)
+   with the parallel test-writer/implementer split). (presets K12) **Done** (branch `docs/parallel-rule`), with an open
+   question for an acceptance script outside the test paths.
 9. **sdlc-spec-writer:** check a new rule against the existing R#/E# it touches before writing it; a rule added in a
    final round contradicted R16. (try-trim K10)
 10. **sdlc-test-writer:** use `String.fromCodePoint` for invisible characters; the Write tool turns `\u` escapes into

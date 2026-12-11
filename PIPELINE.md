@@ -121,16 +121,26 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
 4. **sdlc-implementer**: pass the spec path. If its status is "blocked", or it reports test disputes, test gaps or
    spec gaps, stop and show them to me. A test gap (an R# or E# no test covers) goes to sdlc-test-writer, never to
    the implementer. When it is done, commit `feat: <feature-slug>`.
-   - **Steps 3 and 4 in parallel** when the spec fixes the interfaces the tests use (names, signatures, texts):
-     the test-writer touches only test files, the implementer only production code, neither reads the other's
-     work. When both are done, commit `tests: <feature-slug>` with the test writer's files, then
-     `feat: <feature-slug>` with the implementer's. Before the first of them, `git status` must list exactly the
-     files of both reports, with no file in both, every test-writer file in the tests role and no implementer file
-     in the spec or tests role (see Commits); otherwise stop and show me. Then run the tests: a failure is a code bug
-     (back to the implementer; its change is a fixup of `feat:`) or a test/spec dispute (show me). With a spec that
-     leaves interfaces open, run them one after the other.
+   - **Steps 3 and 4 in parallel** only when both hold: the spec fixes the interfaces the tests use (names,
+     signatures, texts), and every test the test writer writes can run without something the implementer also needs (a
+     running stack, a database, a fixed port, an acceptance script against the app). The test-writer touches only test
+     files, the implementer only production code, neither reads the other's work. Tell the implementer to build and
+     run only production code (for example compile main sources, not the test build) until both have reported, since
+     the test files may be half written. When both are done, commit `tests: <feature-slug>` with the test writer's
+     files, then `feat: <feature-slug>` with the implementer's. Before the first of them, `git status` must list
+     exactly the files of both reports, with no file in both, every test-writer file in the tests role and no
+     implementer file in the spec or tests role (see Commits); otherwise stop and show me. Then run the tests: a
+     failure is a code bug (back to the implementer; its change is a fixup of `feat:`) or a test/spec dispute (show
+     me).
+   - **One after the other** otherwise: with a spec that leaves interfaces open, or with tests that need the shared
+     stack. The test writer goes first and runs every test it wrote, the acceptance scripts included, so it sees a
+     test bug (a login, a cookie, a port) before the implementer builds against it; commit `tests: <feature-slug>`,
+     then run the implementer. The same choice holds for the test writer and the implementer in a fix round.
 5. **sdlc-reviewer** and 6. **/code-review**, **in parallel**, on the same commit, with every change committed:
    `git status --porcelain --untracked-files=all` prints nothing (otherwise stop and show me).
+   - Both read the same working tree, so neither may change it: /code-review reads with `git show` and `git diff`
+     and never checks out, switches or stashes. When both are done, HEAD, the branch and `git status` must be as
+     they were; otherwise stop and show me before you use either report.
    - sdlc-reviewer: pass the spec path, the base branch, and the test strategy path if there is one. Tell it to
      check that new tests sit in the right layer and meet the strategy's Definition of Done.
    - /code-review on the branch (`/code-review <level> <base>...<branch>`), at an effort that fits the risk:
@@ -187,12 +197,12 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
      and stop only where I said.
    - If it couldn't reproduce the bug, or it reports a problem with an earlier step, stop and show me.
    - **Commits** (see Commits).
-     - **Slug**, fixed before the first commit of the run. Start from the spec's slug if the debugger has named a
-       spec by then, else the branch name after its last `/`. Use the first of `<stem>`, `<stem>-fix`,
-       `<stem>-fix-2`, `<stem>-fix-3`, … that no stage commit in `<base>..HEAD` uses (no subject
-       `<project-prefix><prefix>: <candidate>`), for which the tag check of the slug rule (with `<candidate>` for
-       `<slug>`) prints nothing, and that passes the rest of the slug rule. If the tag check prints `refs/tags/sdlc`, stop and show me.
-       Use it for every commit of the run and for the tidy.
+     - **Slug**, fixed before the first commit of the run. Start from the spec's slug if the debugger has named a spec
+       by then, else the branch name after its last `/`. Use the first of `<stem>`, `<stem>-fix`, `<stem>-fix-2`,
+       `<stem>-fix-3`, … that no stage commit in `<base>..HEAD` uses (no subject
+       `<project-prefix><prefix>: <candidate>`), for which the tag check of the slug rule (with `<candidate>` for `<slug>`) prints nothing, and
+       that passes the rest of the slug rule. If the tag check prints `refs/tags/sdlc`, stop and show me. Use it for
+       every commit of the run and for the tidy.
      - **Roles by path** (see Commits): tests files go to `tests: <slug>`, docs files to `docs: <slug>`, code files
        to `fix: <slug>`. A spec file changed by the debugger: stop and show me.
      - **When.** When you move on after a debugger run (my go-ahead at a step gate, or the end of a run I told you
@@ -204,13 +214,13 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
        must sit in a test path (or the project adds its path to `.sdlc/test-paths`).
      - Take the file lists from the step reports, or from the step-8 hand-over after a run of several steps. The
        hand-over lists each file once, under the last step that changed it; the role still comes from the path.
-2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**, on a clean tree as in feature step 5: pass the reviewer
-   the base branch, the spec path if the debugger named a violated R#/E#, and the test strategy path if there is
-   one. One fix round with both lists, as in the feature pipeline. Its changes are fixups split by role (see
-   Commits): test files of `tests: <slug>`, documentation files of `docs: <slug>`, the rest of `fix: <slug>` (a role
-   with no commit yet gets its stage commit instead). Then **GATE:** a summary and retro as in gate 3, and the tidy
-   as in feature step 8 (slug: the one the commits use). If the debugger says a spec was wrong, offer to update it with
-   sdlc-spec-writer.
+2. **sdlc-reviewer** and 3. **/code-review**, **in parallel**, on a clean tree as in feature step 5, and read-only as
+   there: pass the reviewer the base branch, the spec path if the debugger named a violated R#/E#, and the test
+   strategy path if there is one. One fix round with both lists, as in the feature pipeline. Its changes are fixups
+   split by role (see Commits): test files of `tests: <slug>`, documentation files of `docs: <slug>`, the rest of
+   `fix: <slug>` (a role with no commit yet gets its stage commit instead). Then **GATE:** a summary and retro as in
+   gate 3, and the tidy as in feature step 8 (slug: the one the commits use). If the debugger says a spec was wrong,
+   offer to update it with sdlc-spec-writer.
 
 ### Changes during and after a run
 - **During a run** (until the PR is merged), a change I ask for, or one a review needs, is an amendment to the
