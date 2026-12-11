@@ -34,7 +34,7 @@ COMMIT_INSTRUCTIONS = (
 )
 
 # R14: the stage-commit lookup, exactly as PIPELINE.md must give it.
-LOOKUP = (r"git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<prefix>: <slug>' "
+LOOKUP = (r"git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<project-prefix><prefix>: <slug>' "
           r"'$2 == want { print $1 }'")
 LOOKUP_RE = re.compile(r"`(git log --format='%H%x09%s' <base>\.\.HEAD -- \| awk [^`\n]*)`")
 
@@ -267,7 +267,7 @@ class Pipeline(unittest.TestCase):
                        # followups-guard-tidy R13 (replaces "the tag `sdlc/<candidate>/raw` does not exist")
                        "for which the tag check of the slug rule (with `<candidate>` for `<slug>`) prints nothing",
                        "If the tag check prints `refs/tags/sdlc`, stop and show me",  # followups-guard-tidy E18
-                       "no subject `<prefix>: <candidate>`",  # R29, E31 (A2)
+                       "no subject `<project-prefix><prefix>: <candidate>`",  # R29, E31 (A2)
                        "A change to a file that is already in a commit is a fixup of that commit's role",  # E32 (A2)
                        "If no step-4 file is a tests file, stop and show me",  # E34 (A2)
                        "A spec file changed by the debugger: stop and show me",  # R20 (A2)
@@ -390,9 +390,10 @@ def run_lookup(repo, subject):
         raise AssertionError("lookup command not found in PIPELINE.md" if not found
                              else f"{len(found)} lookup commands in PIPELINE.md, expected one")
     template = found[0]
-    if "<base>" not in template or "<prefix>: <slug>" not in template:
-        raise AssertionError(f"the lookup command has no <base> or <prefix>: <slug> placeholder: {template!r}")
-    command = template.replace("<base>", "main").replace("<prefix>: <slug>", subject)
+    placeholder = "<project-prefix><prefix>: <slug>"  # docs/commit-prefix: a project prefix before the stage
+    if "<base>" not in template or placeholder not in template:
+        raise AssertionError(f"the lookup command has no <base> or {placeholder} placeholder: {template!r}")
+    command = template.replace("<base>", "main").replace(placeholder, subject)
     out = subprocess.run(["/bin/sh", "-c", command], cwd=repo.dir, capture_output=True, text=True, env=ENV,
                          timeout=60)
     if out.returncode != 0:
@@ -412,6 +413,13 @@ class Lookup(unittest.TestCase):
             self.assertEqual(run_lookup(repo, "docs: x"), [])  # E4: none
             second = repo.commit({"tests/test_y.py": "test\n"}, "tests: x")
             self.assertEqual(sorted(run_lookup(repo, "tests: x")), sorted([tests, second]))  # E4: more than one
+
+    def test_documented_lookup_with_a_project_prefix(self):  # docs/commit-prefix
+        with TidyRepo() as repo:
+            spec = repo.commit({"docs/specs/x.md": "spec\n"}, "M2: spec: x")
+            repo.fixup(spec, {"docs/specs/x.md": "spec v2\n"})  # subject "fixup! M2: spec: x"
+            self.assertEqual(run_lookup(repo, "M2: spec: x"), [spec])
+            self.assertEqual(run_lookup(repo, "spec: x"), [])  # the prefix is part of the exact subject
 
 
 class ClashCheck(unittest.TestCase):

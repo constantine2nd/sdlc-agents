@@ -951,6 +951,27 @@ class Tidy(TidyCase):
             self.assertEqual(others(refs_after), others(refs_before))
             self.assertEqual(len(refs_after), len(refs_before) + 1)
 
+    def test_stage_subjects_with_a_project_prefix(self):  # docs/commit-prefix: a project's own subject rule
+        # attested-capture's commit-msg hook wants "M<n>: " first, so the stages were "M2: spec: <slug>" and so on.
+        with TidyRepo() as repo:
+            a = repo.commit({"docs/specs/x.md": "spec v1\n"}, "M2: spec: x")
+            b = repo.commit({"tests/test_x.py": "test v1\n"}, "M2: tests: x")
+            c = repo.commit({"x.py": "impl v1\n"}, "M2: feat: x")
+            repo.fixup(c, {"x.py": "impl v2\n"})
+            repo.fixup(a, {"docs/specs/x.md": "spec v2\n"})
+            repo.fixup(b, {"tests/test_x.py": "test v2\n"})
+            repo.commit({"README.md": "readme v1\n"}, "M2: docs: x")
+            self.assertEqual(repo.message(repo.sha("HEAD~1")), "fixup! M2: tests: x")
+            raw = repo.sha("HEAD")
+            self.assertTidied(repo.tidy("x"))
+            new = repo.commits("main..feature/x")
+            self.assertEqual([repo.message(s) for s in new], ["M2: spec: x", "M2: tests: x", "M2: feat: x", "M2: docs: x"])
+            for sha, (path, content) in zip(new, [("docs/specs/x.md", "spec v2\n"), ("tests/test_x.py", "test v2\n"),
+                                                  ("x.py", "impl v2\n"), ("README.md", "readme v1\n")]):
+                self.assertEqual(repo.git("diff-tree", "--no-commit-id", "--name-only", "-r", sha), path)
+                self.assertEqual(repo.show(sha, path), content)
+            self.assertEqual(repo.tree("HEAD"), repo.tree(raw))
+
     def test_non_fixup_commits_stay_in_place(self):  # Covers: R12, E7
         with TidyRepo() as repo:
             a = repo.commit({"docs/specs/x.md": "spec v1\n"}, "Add spec for x")

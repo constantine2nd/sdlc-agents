@@ -19,6 +19,11 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
    (core K12; later runs needed 1–2 rounds instead of 3)
 4. **Analyst brief:** include the paths of reference scripts outside the repository. (presets K13)
 
+4a. **Project commit prefix.** attested-capture's commit hook wants `M<n>: ` first; the run used
+    `M2: spec: <slug>` and so on, and git-fold-fixups folded them. (attested-capture m2-enrollment-backend retro item
+    2) **Done** (branch `docs/commit-prefix`): PIPELINE.md's Commits has a "Project prefix" rule, and
+    `tests/test_fold_fixups.py` folds prefixed subjects.
+
 ## Guard (`hooks/sdlc-agents/guard.py`)
 
 5. **Word match:** do not match inside heredoc bodies and string literals, and name Write/Edit in the denial message.
