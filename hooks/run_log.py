@@ -155,6 +155,8 @@ def main():
         "session_id": data.get("session_id"),
     }
     path = data.get("agent_transcript_path")
+    if path:
+        record["transcript"] = path  # bin/pipeline-report reads it again
     if path and os.path.isfile(path):
         models, usage, start, end, last, repo, rounds = summarize(path)
         if repo:  # name the log after the repository the agent worked in, not where the session started

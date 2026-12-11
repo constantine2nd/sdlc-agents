@@ -1019,6 +1019,7 @@ class RunLog(unittest.TestCase):
             self.assertEqual(record["tokens"], {"input": 15, "cache_write": 0, "cache_read": 100, "output": 100})
             self.assertEqual(record["verdict"], "PASS")  # the last message decides
             self.assertEqual(record["summary"], "1. Verdict: PASS")
+            self.assertEqual(record["transcript"], transcript)  # bin/pipeline-report reads it again
 
     def test_final_report_from_subagent_handback(self):
         with tempfile.TemporaryDirectory() as tmp:
