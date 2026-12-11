@@ -287,9 +287,15 @@ design the test suite
   `gh repo sync`, `gh pr reopen`, or `gh api -X POST`/`PATCH` (or `-f`/`-F`) calls to other endpoints. Quotes and
   backslashes that only wrap a whole word do not help, nor do git's own options, because only the word counts.
   Over-blocking is the other side of this: any command with `push` or `commit` as a word, other than a plain
-  read-only command or `--show` run, is denied, whether or not it runs git, for example
-  `go test ./internal/push/...`, `pytest tests/push/`, `pre-commit run`, `docker push` and `make push`; so is
-  `gh pr list --search new`, and so is a sdlc-api-contract commit message that mentions pull (rule 4). Rule 2 reads
+  read-only command or `--show` run, is denied, whether or not it runs git, for example `docker push` and
+  `make push`; so is `gh pr list --search new`, and so is a sdlc-api-contract commit message that mentions pull
+  (rule 4). A word right after `.`, `/` or `-` does not count, except after `git-`: `.githooks/commit-msg`,
+  `history.push(`, `pre-commit run` and `pytest tests/push/` pass, and so does a script run by its path
+  (`./scripts/push.sh`), as any script by another name always did. Prose that holds the word in a heredoc or a
+  string literal is still denied; such a file change may be made with Edit or Write.
+  Plain read-only commands are `cat`, `grep`, `head`, `cut`, `tr`, `nl`, git `log`/`show`/`diff`/`status`/`blame`
+  and the like, plus `sed -n 10,20p`, `sort` without `-o` and `uniq` with at most one file; any `$`, backtick,
+  `<`, `>`, `(`, `)` or newline makes a command not read-only. Rule 2 reads
   the branch from the folder the command runs in, not from a `-C` path. Staging and resetting are forbidden only in
   the agent files. Before each commit, the orchestrator checks that HEAD is still the commit it made last, and
   stops if an agent committed anyway. Every agent is also told not to rephrase, split or wrap a denied command to

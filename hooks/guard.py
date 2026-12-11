@@ -17,7 +17,11 @@ Rules:
   the normalised text (line continuations removed, a $ before a quote dropped, quotes and backslashes removed) and
   the text with only quotes and backslashes removed. A command that has the word push or commit, or the words
   gh ... pr ... create/merge/new, or gh ... api ... pulls, is denied unless it is a plain read-only command or a
-  plain --show run whose --base value does not hold the word. They parse no git options.
+  plain --show run whose --base value does not hold the word. They parse no git options. In rules 1, 2 and 5 a word
+  right after . / or - does not count (.githooks/commit-msg, history.push(, pre-commit, tests/push/), except after
+  git- (git-commit, git-push).
+  A plain read-only command is one of READ_ONLY, git log/show/diff/status/blame, `sed -n <line>[,<line>]p`, sort
+  without an output file or compress program, or uniq with at most one file.
   A --show run counts only with the installed script as its program, written as git-fold-fixups,
   ~/.claude/bin/git-fold-fixups, or the absolute path of $HOME/.claude/bin/git-fold-fixups or of
   $CLAUDE_CONFIG_DIR/bin/git-fold-fixups (expanded: a literal $ does not pass). `git fold-fixups` (two words) and
@@ -36,8 +40,11 @@ import subprocess
 import sys
 
 WORD_CHARS = "A-Za-z0-9_"  # a word is not touched by one of these on either side
-COMMIT_WORD = re.compile(rf"(?<![{WORD_CHARS}])commit(?![{WORD_CHARS}])")  # rules 2 and 5
-PUSH_WORD = re.compile(rf"(?<![{WORD_CHARS}])push(?![{WORD_CHARS}])")      # rule 1
+# Rules 1, 2 and 5 also skip a word right after . / or -, which is a path, a method or a longer name
+# (.githooks/commit-msg, history.push(, pre-commit, ./internal/push/), but not after git- (git-commit, git-push).
+WORD_START = rf"(?:(?<![{WORD_CHARS}./-])|(?<=git-))"
+COMMIT_WORD = re.compile(rf"{WORD_START}commit(?![{WORD_CHARS}])")  # rules 2 and 5
+PUSH_WORD = re.compile(rf"{WORD_START}push(?![{WORD_CHARS}])")      # rule 1
 GH_WORD = re.compile(r"\bgh\b")
 PR_WORD = re.compile(r"\bpr\b")
 PR_WRITE = re.compile(r"\b(?:create|merge|new)\b")
@@ -121,8 +128,30 @@ GIT_NAME = re.compile(r"\bgit\b")
 PULL_WORD = re.compile(r"\bpull\b")
 QUOTES = {ord(c): None for c in "'\"\\"}
 READ_ONLY = {"cat", "head", "tail", "ls", "stat", "file", "wc", "grep", "egrep", "fgrep", "diff", "cmp", "readlink",
-             "realpath", "basename", "dirname", "echo", "printf", "test", "cd", "pwd"}
+             "realpath", "basename", "dirname", "echo", "printf", "test", "cd", "pwd", "cut", "tr", "nl"}
 GIT_READ_ONLY = {"log", "show", "diff", "status", "blame"}
+SED_PRINT = re.compile(r"[0-9]+(,[0-9]+)?p")  # sed -n 10,20p: the only sed script read_only_use accepts
+
+
+def sed_prints(args):
+    """sed only as `sed -n <line>[,<line>]p [file...]`: any other script could write (w) or run a command (e)."""
+    return len(args) >= 2 and args[0] == "-n" and bool(SED_PRINT.fullmatch(args[1])) and \
+        not any(a.startswith("-") for a in args[2:])
+
+
+def sort_reads(args):
+    """sort without an output file or a compress program."""
+    return not any(a.startswith(("-o", "--o", "--c")) or (a.startswith("-") and not a.startswith("--") and "o" in a)
+                   for a in args)
+
+
+def uniq_reads(args):
+    """uniq with at most one file: a second one is its output file. Only options without a value (-c -d -u -i)."""
+    return all(a in ("-c", "-d", "-u", "-i") for a in args if a.startswith("-")) and \
+        len([a for a in args if not a.startswith("-")]) <= 1
+
+
+READ_ONLY_CHECKED = {"sed": sed_prints, "sort": sort_reads, "uniq": uniq_reads}
 SEPARATOR = re.compile(r"\|\||&&|[|;]")
 NOT_READ_ONLY_CHARS = set("$`<>()\n")
 SHOW_CHARS = re.compile(r"[A-Za-z0-9._/~^@ -]+")
@@ -181,6 +210,9 @@ def read_only_use(command):
             return False
         if words[0] == "git":
             if len(words) < 2 or words[1] not in GIT_READ_ONLY:
+                return False
+        elif words[0] in READ_ONLY_CHECKED:
+            if not READ_ONLY_CHECKED[words[0]](words[1:]):
                 return False
         elif words[0] not in READ_ONLY:
             return False
@@ -289,14 +321,16 @@ def check(data):
     if tool == "Bash":
         command = tool_input.get("command", "")
         if pushes(command):
-            deny(f"{agent} may not push or open/merge a pull request. Stop and report: the person does that at the final gate.")
+            deny(f"{agent} may not push or open/merge a pull request. Stop and report: the person does that at the final gate."
+                 " A file change denied only for a word in its text may be made with Edit or Write instead.")
         if commits(command):
             branch = current_branch(cwd)
             if branch in ("main", "master"):
                 deny(f"{agent} may not commit on {branch}. Stop and report: work happens on a feature branch.")
             if agent not in MAY_COMMIT:
                 deny(f"{agent} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
-                     "Leave your changes in the working tree and report.")
+                     "Leave your changes in the working tree and report."
+                     " A file change denied only for a word in its text may be made with Edit or Write instead.")
         if rule4_violation(command):
             deny(f"{agent} may not rebase, pull, or run git-fold-fixups other than a plain `git-fold-fixups <slug> --show`. A command "
                  "that mentions rebase, git-fold-fixups or git pull passes only as a plain read-only command (cat, grep, "
