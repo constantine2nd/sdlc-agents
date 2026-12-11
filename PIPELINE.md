@@ -54,6 +54,11 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
   `tests: <slug>` (test writer), `feat: <slug>` (implementer), `docs: <slug>` (doc writer). Bug pipeline:
   `tests: <slug>` (the regression test), `fix: <slug>` (the fix), `docs: <slug>` (documentation files), and
   `spec: <slug>` if the spec writer updates a spec. `<slug>` is the feature slug; in the bug pipeline, see its step 1.
+- **Project prefix.** If the project's CLAUDE.md or commit hook wants every subject to start a certain way (for
+  example `M2: ` for the milestone), put that text, the `<project-prefix>`, before every stage subject:
+  `M2: spec: <slug>`, `M2: feat: <slug>`. `--fixup` then gives `fixup! M2: spec: <slug>`, and git-fold-fixups needs
+  nothing else. Fix the prefix before the first commit of the run and use it for every commit of the run; if the
+  project leaves its value open (which milestone), ask me at gate 1. Without such a rule the prefix is empty.
 - **Slug rule.** Before the first commit of a run, check that the slug starts with a letter or digit, has only
   letters, digits, `.`, `_` and `-`, and that `git check-ref-format "refs/tags/sdlc/<slug>/raw"` succeeds. Then check
   that no tag is in the way of `sdlc/<slug>/raw` (git-fold-fixups would refuse the slug): this read-only command must
@@ -76,8 +81,8 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
   that stage commit, never as a plain commit. A role's first change is always its stage commit, wherever it comes, so
   a fixup always has a target. Commit each fixup right after the agent's run, before the next agent starts.
 - **Find a stage commit by its exact subject** (`<prefix>` is `spec`, `tests`, `feat`, `fix` or `docs`; `<base>` is
-  the base branch, `main` unless I named another):
-  `git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<prefix>: <slug>' '$2 == want { print $1 }'`
+  the base branch, `main` unless I named another; `<project-prefix>` as above, often empty):
+  `git log --format='%H%x09%s' <base>..HEAD -- | awk -F '\t' -v want='<project-prefix><prefix>: <slug>' '$2 == want { print $1 }'`
   It must print exactly one hash. None or more than one: stop and show me.
 - **Why never a plain commit:** a plain commit after a stage commit that touches the same file makes the later fold
   conflict, so git-fold-fixups refuses ("the rebase stopped at …") and the history can't be tidied without me.
@@ -185,8 +190,8 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
      - **Slug**, fixed before the first commit of the run. Start from the spec's slug if the debugger has named a
        spec by then, else the branch name after its last `/`. Use the first of `<stem>`, `<stem>-fix`,
        `<stem>-fix-2`, `<stem>-fix-3`, … that no stage commit in `<base>..HEAD` uses (no subject
-       `<prefix>: <candidate>`), for which the tag check of the slug rule (with `<candidate>` for `<slug>`) prints
-       nothing, and that passes the rest of the slug rule. If the tag check prints `refs/tags/sdlc`, stop and show me.
+       `<project-prefix><prefix>: <candidate>`), for which the tag check of the slug rule (with `<candidate>` for
+       `<slug>`) prints nothing, and that passes the rest of the slug rule. If the tag check prints `refs/tags/sdlc`, stop and show me.
        Use it for every commit of the run and for the tidy.
      - **Roles by path** (see Commits): tests files go to `tests: <slug>`, docs files to `docs: <slug>`, code files
        to `fix: <slug>`. A spec file changed by the debugger: stop and show me.
