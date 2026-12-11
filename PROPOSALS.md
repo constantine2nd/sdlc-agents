@@ -24,7 +24,14 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
     builds only production code meanwhile, and otherwise the test writer goes first and runs its own tests. Separate
     worktrees were left out: copying files back between trees adds work and risk.
 3. **Fix round:** nits go to Known issues by default; only important findings and the reviewer's FAILs are fixed.
-   (core K12; later runs needed 1–2 rounds instead of 3)
+   (core K12; later runs needed 1–2 rounds instead of 3) **Done** (branch `docs/spec-size`): the orchestrator
+   proposes it in the fix round, and the person can move any finding.
+3a. **Spec size and re-reads.** attested-capture's M2 spec reached 2,640 lines (Design 911, Requirements 355); its
+    three amendments were already short sections at the top (15-22 lines), and every round had three agents read
+    the whole spec again; the spec writer alone ran 7 times. (attested-capture m2-enrollment-backend retro item 5)
+    **Done** (branch `docs/spec-size`): the spec writer's amendment format (in-place edits plus a Places table) is a
+    rule, re-runs after an amendment read only those places, and the analyst calls a request large past about 25
+    R# or several components. Separate amendment files were not needed: the size is in the spec itself.
 4. **Analyst brief:** include the paths of reference scripts outside the repository. (presets K13)
 
 4a. **Project commit prefix.** attested-capture's commit hook wants `M<n>: ` first; the run used

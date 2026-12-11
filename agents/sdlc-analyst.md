@@ -72,4 +72,6 @@ spec writer builds on. If nothing needs the user's answer, say "Questions: none"
 5. Draft edge cases E#
 6. Non-goals you suggest, to keep the scope small
 7. Questions for the user: blocking ones first, each with options and your recommendation (or "none")
-8. Size estimate: small / medium / large, and whether it should be split into several specs
+8. Size estimate: small / medium / large, and whether it should be split into several specs. Say large when the draft
+   has more than about 25 R#, or reaches several components (for example a backend, an identity server and a
+   script); every review round re-reads the whole spec, and one such spec ran to 2,640 lines.

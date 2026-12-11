@@ -153,12 +153,14 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
      of the fix round, and gate 3 and the tidy assume the review is done. Running it again on the pushed pull
      request is my choice; what it finds then is a new request.
    - Then one fix round: show me the confirmed /code-review findings together with the reviewer's verdict, with
-     where each one goes, and once I agree:
+     where each one goes, and once I agree. Propose to fix the important findings and the reviewer's FAILs, and to
+     record nits as known issues in the spec (through the spec writer); I can move any of them:
      - **code bugs** (the code does not do what the spec says): send them all to sdlc-implementer at once; commit
        its changes as a fixup of `feat: <feature-slug>`;
      - **spec gaps** (the spec itself is wrong or incomplete, the requirements stay): the spec writer amends the
        spec (fixup of `spec:`), show me the amendment's assumptions, then the test writer and the implementer run
-       again for it (fixups of `tests:` and `feat:`);
+       again for it (fixups of `tests:` and `feat:`). Brief them to read the spec's Summary, the new "Amendment <n>"
+       section and the places its table lists, and the rest only where those refer to it, not the whole spec;
      - **scope changes** (a requirement is added or dropped): back to the analyst first (see "Changes during and
        after a run"), then as for a spec gap.
      Review again (both, in parallel). If it still fails, stop and show me: another round happens only if I say so.

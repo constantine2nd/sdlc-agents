@@ -67,6 +67,13 @@ Status: draft · Author: sdlc-spec-writer · Date: <YYYY-MM-DD>
 ## Open questions     What only the user can decide. Mark the ones that block implementation as [blocking].
 ```
 
+## Amendments
+An amendment changes the spec in place, so the text always says what holds now; the R# and E# numbers never change
+(new items get the next free numbers). Mark each changed place *(amended <date>, AM<n>.<k>)*, and add near the top an
+"Amendment <n> (<date>)" section: two or three sentences on why, then a table `| # | Change | Places |` with one row
+per change, each Places cell linking every R#, E#, Test plan row and Design section it touched. Keep it short: the
+test writer and the implementer re-read only that table's places, so a missing place is a place they won't update.
+
 ## Final report (your reply)
 1. Spec path
 2. Counts: number of R items, E items and test-plan rows
