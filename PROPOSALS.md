@@ -26,7 +26,14 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
    `node -e`. (core K1, presets K4, try-trim K5)
    A sixth on 3 December 2026 (webpidat, ticket-043-wildcard-search): `history.push` in the implementer's script for
    frontend edits; it then made the same edits with Edit. The agent files now allow that after a word-match denial
-   (branch `docs/word-match-edit-exemption`); the guard change itself is still open.
+   (branch `docs/word-match-edit-exemption`).
+   Four more on 11 December 2026 (attested-capture, m2-enrollment-backend retro item 1): `.githooks/commit-msg` in a
+   `cat` and a `diff`, a spec anchor holding `commit` in a loop, and prose with "commit" in a heredoc.
+   **Done in part** (branch `guard/commit-word`): in rules 1, 2 and 5 a word right after `.`, `/` or `-` no longer
+   counts (except after `git-`), `sed -n <n>,<m>p`, `sort`, `uniq`, `cut`, `tr` and `nl` count as read-only, and the
+   push and commit denials name Edit and Write. Three of the four attested-capture denials now pass. Still open:
+   heredoc bodies and string literals are matched; a match there would also hide a real commit in a script, so the
+   Edit/Write route stays the answer.
 6. **Branch check:** read the branch from the repository the command works in, not the session's folder. (core K11)
 7. **`git-fold-fixups --show` chained with `;`** is refused: allow a read-only chain, or say in the agent files to run
    it as a single command. (presets K10)

@@ -46,9 +46,11 @@ def reason(out):
 
 # Rule 5 (docs/specs/commit-ownership.md, R6): the reason every governed agent gets for a commit.
 COMMIT_REASON = ("{} may not commit: the orchestrator commits each stage (spec:, tests:, feat:/fix:, docs:). "
-                 "Leave your changes in the working tree and report.")
+                 "Leave your changes in the working tree and report."
+                 " A file change denied only for a word in its text may be made with Edit or Write instead.")
 # Rule 1 (commit-ownership A3): the reason every sdlc agent gets for a push or a pull-request write.
-PUSH_REASON = "{} may not push or open/merge a pull request. Stop and report: the person does that at the final gate."
+PUSH_REASON = ("{} may not push or open/merge a pull request. Stop and report: the person does that at the final gate."
+               " A file change denied only for a word in its text may be made with Edit or Write instead.")
 # Every sdlc agent that rule 5 governs: all but sdlc-api-contract (an exact name, so sdlc-api-contract-x is governed).
 GOVERNED = ("sdlc-analyst", "sdlc-spec-writer", "sdlc-test-writer", "sdlc-implementer", "sdlc-reviewer",
             "sdlc-doc-writer", "sdlc-debugger", "sdlc-test-architect", "sdlc-other", "sdlc-api-contract-x")
@@ -429,7 +431,7 @@ class GuardBash(unittest.TestCase):
                                          f"{agent}: {command!r}")
 
     def test_word_rules_over_block_by_design(self):  # Covers: R27, R7, E29, E39 (commit-ownership A3)
-        commits = ("git commit-graph write", "git merge --no-commit x", "git -c commit.gpgsign=false log",
+        commits = ("git commit-graph write", "git -c commit.gpgsign=false log",
                    'git -C "/a b" log --format=commit', 'git -c user.name="A B" log --grep commit')
         pushes = ("git stash push -m wip", 'git commit -m "Add push notifications"')  # rule 1 comes first
         with GitRepo("feature/x") as repo:
@@ -555,40 +557,67 @@ class GuardBash(unittest.TestCase):
     def test_push_and_commit_are_bare_words(self):
         with GitRepo("feature/x") as repo:
             self.assertDecisions("rule 1", (
-                "go test ./internal/push/...", "pytest tests/push/", "npm run push", "make push", "docker push img",
-                "pytest tests/push/*.py", "bash scripts/test.sh tests/push", "set -e; make push", "make -e push",
-                "pytest -c setup.cfg tests/push", "./scripts/push.sh", "npm run push -- --ci", "make -C build push",
-                "python3 -m pytest tests/push", "pytest -k push"), repo)
-            commits = ("hg commit -m x", "svn commit", "pre-commit run", "pytest tests/commit/*")
+                "npm run push", "make push", "docker push img", "set -e; make push", "make -e push",
+                "npm run push -- --ci", "make -C build push", "pytest -k push"), repo)
+            commits = ("hg commit -m x", "svn commit")
             self.assertDecisions("rule 5", commits, repo)
             self.assertDecisions(None, commits, repo, agents=("sdlc-api-contract",))  # it may commit
             self.assertDecisions(None, ("pytest tests/test_commit.py",  # the underscore joins the word
                                         "python3 -m unittest tests.test_commit_ownership",
                                         "ls tests/push/*"),  # a read-only use
                                  repo, agents=ALL_SDLC)
+            # After . / or - the word is part of a path, a method or a longer name (guard/commit-word branch)
+            self.assertDecisions(None, (
+                "go test ./internal/push/...", "pytest tests/push/", "pytest tests/push/*.py",
+                "bash scripts/test.sh tests/push", "pytest -c setup.cfg tests/push", "./scripts/push.sh",
+                "python3 -m pytest tests/push", "pre-commit run", "pytest tests/commit/*"), repo, agents=ALL_SDLC)
         with GitRepo("main") as repo:
-            self.assertDecisions("rule 2", ("pytest tests/commit/", "hg commit -m x", "pre-commit run"), repo,
+            self.assertDecisions("rule 2", ("hg commit -m x",), repo,
                                  agents=("sdlc-implementer", "sdlc-api-contract"), branch="main")
-            self.assertDecisions(None, ("pytest tests/test_commit.py",), repo,
+            self.assertDecisions(None, ("pytest tests/test_commit.py", "pytest tests/commit/", "pre-commit run"), repo,
                                  agents=("sdlc-implementer", "sdlc-api-contract"))
 
     def test_push_and_commit_words_anywhere_are_denied(self):  # Covers: R3, E3, E4, E5, E6 (A2: renamed, changed)
         with GitRepo("feature/x") as repo:
             self.assertDecisions("rule 1", (
-                "/usr/lib/git-core/git-push", "cd /home/u/git/app && pytest tests/push",
-                "pytest --rootdir=.git tests/push",  # E3
+                "/usr/lib/git-core/git-push", "cd /home/u/git/app && pytest tests/ push",
+                "pytest --rootdir=.git tests push",  # E3
                 "echo push | xargs git",  # E4: the git word may come after
-                "$G push", "G=git; $G push", "`echo git` push", "go test ./internal/push/... $X",
-                "pytest tests/push/ `x`",  # E5: a $ or backtick fails closed
-                "pytest tests/push/ && git status", "push.sh; gh pr view 1", "git stash push -m wip",
+                "$G push", "G=git; $G push", "`echo git` push", "go test ./internal/ push $X",
+                "pytest push `x`",  # E5: a $ or backtick fails closed
+                "pytest push && git status", "push.sh; gh pr view 1", "git stash push -m wip",
                 "gh repo sync --source x push",  # E6: over-blocking that remains
-                "curl https://github.com/o/r/push"), repo)  # E3 (A2): the word alone counts
+                "curl https://github.com/o/r/ push"), repo)  # E3 (A2): the word alone counts
             rule5 = ("/usr/lib/git-core/git-commit -m x", "git-commit -m x",  # E3
                      "commit | xargs git",  # E4
-                     "pytest tests/commit/ -k $K",  # E5
+                     "pytest commit -k $K",  # E5
                      "git commit-graph write")  # E6
             self.assertDecisions("rule 5", rule5, repo)
             self.assertDecisions(None, rule5, repo, agents=("sdlc-api-contract",))  # it may commit
+
+    def test_refusals_from_the_attested_capture_run_pass(self):  # guard/commit-word branch: retro item 1
+        # Three read-only commands refused on 11 December 2026 because a path or an anchor held the word commit.
+        commands = (
+            "diff <(sed -n '/^## H/,$p' docs/specs/m2.md) <(awk '/Commit subjects/{p=1} p' CLAUDE.md) && echo same; "
+            "git diff 7a4d756..HEAD --stat -- .githooks; grep -E 'fixup' .githooks/commit-msg",
+            "sed -n 325,345p tools/verify-m2.sh; echo ----; cat .githooks/commit-msg; git log -1 --format='%h %s' cec3d1f",
+            "f=docs/specs/m2.md; for a in amendment-3 appendix-h-claudemd-commit-subject-rule; do grep -c \"](#$a)\" $f; "
+            "done",
+            "grep -n 'history.push\\|waits.push' src/app.js", "node -e \"const a=[]; a.push(1)\"",
+            "cat ./internal/push/x.go ./commit/y.go")
+        with GitRepo("feature/x") as repo:
+            self.assertDecisions(None, commands, repo, agents=ALL_SDLC)
+        with GitRepo("main") as repo:
+            self.assertDecisions(None, commands, repo, agents=("sdlc-implementer",))
+
+    def test_commits_and_pushes_next_to_paths_are_still_denied(self):  # guard/commit-word branch
+        with GitRepo("feature/x") as repo:
+            rule5 = ("cat .githooks/commit-msg; git commit -m x", "git -C ./commit commit -m x",
+                     "/usr/bin/git commit -m x", "git commit-tree HEAD^{tree}", "x.y && git commit",
+                     "python3 - <<'X'\nimport subprocess; subprocess.run(['git', 'commit'])\nX")
+            self.assertDecisions("rule 5", rule5, repo)
+            self.assertDecisions("rule 1", ("a.push(1); git push", "git -C ./push push", "/usr/bin/git push",
+                                            "git-push origin", "git stash push"), repo)
 
     def test_show_runs_with_push_or_commit_in_the_slug_pass(self):  # Covers: R4, E8 (A3: changed)
         with GitRepo("feature/x") as repo:
@@ -611,9 +640,11 @@ class GuardBash(unittest.TestCase):
     def test_show_run_accepts_only_the_installed_script(self):  # Covers: R4, E35 (A3)
         home = {"HOME": "/home/u"}
         with GitRepo("feature/x") as repo:
-            self.assertDecisions("rule 5", ("./commit/git-fold-fixups x --show", "git-fold-fixups x --show --base commit"), repo)
-            self.assertDecisions("rule 4", ("./commit/git-fold-fixups x --show",), repo, agents=("sdlc-api-contract",))
-            self.assertDecisions("rule 1", ("/tmp/push/git-fold-fixups x --show", "git-fold-fixups x --show --base push"), repo)
+            self.assertDecisions("rule 5", ("git-fold-fixups x --show --base commit",), repo)
+            self.assertDecisions("rule 1", ("git-fold-fixups x --show --base push",), repo)
+            # a folder named commit or push is part of the path: rule 4 still denies the run
+            self.assertDecisions("rule 4", ("./commit/git-fold-fixups x --show", "/tmp/push/git-fold-fixups x --show"),
+                                 repo, agents=ALL_SDLC)
             self.assertDecisions("rule 4", ("./x/git-fold-fixups x --show", "bin/git-fold-fixups x --show"), repo)
             self.assertDecisions(None, ("git-fold-fixups x --show", "~/.claude/bin/git-fold-fixups x --show"), repo,
                                  agents=ALL_SDLC)
@@ -774,11 +805,26 @@ class GuardBash(unittest.TestCase):
             "git -c pull.rebase=false pull", "git 2>/dev/null pull", "/usr/lib/git-core/git-pull",
             "cd x && git pull origin main", "git -C /x pull"))
 
+    def test_more_read_only_commands_pass(self):  # guard/commit-word branch
+        with GitRepo("feature/x") as repo:
+            self.assertNoDecision((
+                "sed -n 10,20p bin/git-fold-fixups", "sed -n 5p README.md | grep rebase",
+                "grep -n rebase README.md | sort | uniq -c", "grep -n rebase README.md | sort -rn | head",
+                "grep rebase README.md | cut -d: -f1 | tr a-z A-Z", "nl bin/git-fold-fixups | grep rebase",
+                "uniq -c README.md | grep rebase"), cwd=repo)
+
+    def test_read_only_commands_that_could_write_are_denied(self):  # guard/commit-word branch
+        self.assertDenied((
+            "sed -i s/a/b/ bin/git-fold-fixups", "sed -n 1w/tmp/x bin/git-fold-fixups",
+            "sed -n '1e git rebase main' README.md", "sed 's/a/b/' bin/git-fold-fixups", "sed -n 1p -i rebase",
+            "sort -o rebase README.md", "sort --output=rebase README.md", "sort -ro rebase README.md",
+            "sort --compress-program=sh rebase", "uniq README.md rebase", "uniq -f 1 rebase"))
+
     def test_read_only_forms_with_forbidden_characters_are_denied(self):  # Covers: R21, E27, E34
         self.assertDenied((
             "cat bin/git-fold-fixups > /tmp/copy", "rg rebase README.md", "less bin/git-fold-fixups",
             'grep -E "rebase|fixup" README.md', "git grep -O'sh -c x' rebase", "find . -name git-fold-fixups",
-            "sed -n 1p bin/git-fold-fixups", "python3 -m py_compile bin/git-fold-fixups", "grep rebase README.md &",
+            "sed -n 1p bin/git-fold-fixups > /tmp/copy", "python3 -m py_compile bin/git-fold-fixups", "grep rebase README.md &",
             # A3 (E34): git grep with a trigger word is never a read-only use
             "git grep -n rebase -- hooks/", "git grep rebase", "git grep -nO'sh -c x' rebase", "git grep -iOless rebase",
             "git grep --open=less rebase", "git grep --open-files=less rebase",

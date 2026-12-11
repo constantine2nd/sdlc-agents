@@ -342,7 +342,9 @@ class Readme(unittest.TestCase):
                        # followups-guard-tidy A2 (R3: the bare word, K6 stays)
                        "is denied, whether or not it runs git",
                        "`pre-commit run`",
-                       "`go test ./internal/push/...`",
+                       # guard/commit-word: a word after . / or - does not count
+                       "A word right after `.`, `/` or `-` does not count, except after `git-`",
+                       "`sed -n 10,20p`, `sort` without `-o`",
                        # followups-guard-tidy A3 (R2 comment gap, R4)
                        "Still missed: a word split by a real continuation right after such a comment",
                        "The `--show` exception accepts only `git-fold-fixups`, `~/.claude/bin/git-fold-fixups`"):
