@@ -58,6 +58,10 @@ Status: draft · Author: sdlc-spec-writer · Date: <YYYY-MM-DD>
 ## Edge cases         E1. <situation> → <expected behavior>
 ## Test plan          | Test | Covers (R#/E#) | Type (unit/integration) | File |
 ## Implementation steps  Ordered, small steps that can each be checked. Each says how to verify it.
+                      Never give the implementer a file under the test paths (.sdlc/test-paths, or the guard's
+                      defaults): tests, fixtures and acceptance scripts are the test writer's, in the Test plan.
+                      An acceptance script that no test path matches goes in Open questions, with the
+                      .sdlc/test-paths line that would make it one.
 ## Acceptance criteria   Commands to run and the expected results.
 ## Assumptions        What you decided without being told, and why.
 ## Open questions     What only the user can decide. Mark the ones that block implementation as [blocking].
