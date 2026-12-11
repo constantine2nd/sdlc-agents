@@ -160,6 +160,19 @@ session 7be9ef3c  (2026-12-10T21:10:30+00:00)
   total                                      10773s  27729s      2423601  260471538
 ```
 
+`~/.claude/bin/pipeline-report <slug> [--repo PATH] [--base BRANCH] [--out FILE|-]` writes an overview of one run to
+`~/.claude/sdlc-runs/<project>/<slug>.md`, outside the repository; the orchestrator runs it at gate 3. It finds the
+run's agents in the run log (an agent whose transcript names the slug, or names no spec and ran in the same session),
+and reads their transcripts, the orchestrator's transcript and git. The overview has:
+
+- a summary line and a table per agent: model, rounds, active and idle time, tokens, guard refusals, files edited,
+  verdict;
+- a timeline (a Mermaid gantt chart): each agent's rounds, with your messages and usage-limit pauses as milestones;
+- the stage commits and their fixups (rework), from `sdlc/<slug>/raw` after a tidy, else from HEAD;
+- every guard refusal with its command, and the files each agent edited in the repository.
+
+Claude Code deletes old transcripts (`cleanupPeriodDays`, 30 days by default), so the overview is made at gate 3.
+
 The rules are tested in [tests/](tests/) (`python3 -m unittest discover -s tests`), and CI runs them on every push.
 
 ## Tidy the history

@@ -176,8 +176,11 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
    test results, the assumptions made along the way, and docs changed. If the branch has `fixup!` commits, add the
    preview from `~/.claude/bin/git-fold-fixups <feature-slug> --show`. Don't push or open a PR. I do that (or the
    project's `/project-integrate`).
+   Add the **overview**: run `~/.claude/bin/pipeline-report <feature-slug> --repo <repository> --base <base>`, give me
+   the path it prints, and quote its summary line and agents table. It writes outside the repository, so it is
+   never committed.
    Add the **retro**: process notes per agent from this run (guard denials, work-arounds, claims that turned out
-   false, rounds needed, slow or costly stages from `~/.claude/bin/pipeline-runs`), each with your proposal: a known
+   false, rounds needed, slow or costly stages from the overview), each with your proposal: a known
    issue for the pipeline (a change to an agent file, PIPELINE.md, the guard or git-fold-fixups) or drop it. The ones I
    keep go into the spec's "Known issues" through the spec writer, as a fixup of `spec:`, before the tidy.
 8. **Tidy the history**, only if the branch has `fixup!` commits and only after my OK at gate 3: run

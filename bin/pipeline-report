@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Write an overview of one pipeline run: which agent did what, when, for how long, and what it cost.
+
+Usage: pipeline-report <slug> [--repo PATH] [--base BRANCH] [--out FILE|-]
+  slug    the run's slug (docs/specs/<slug>.md, the stage commits `spec: <slug>` ...)
+  --repo  the project's repository (default: the current folder)
+  --base  the base branch for the stage commits (default: main)
+  --out   where to write the Markdown (default: <runs dir>/<project>/<slug>.md; - for standard output)
+
+It reads, and changes nothing in:
+  - the run log, <runs dir>/<project>.jsonl (SDLC_RUNS_DIR, default ~/.claude/sdlc-runs): which agents ran;
+  - each agent's transcript, under <config>/projects/ (CLAUDE_CONFIG_DIR, default ~/.claude): its rounds with active
+    and idle time (as hooks/run_log.py counts them), guard refusals and the files it edited;
+  - the orchestrator's transcript: when the person wrote, and usage-limit pauses;
+  - git: the stage commits of the slug and their fixups, from the tag sdlc/<slug>/raw after a tidy, else HEAD.
+An agent belongs to the run when its transcript names the slug, or names no spec at all (the analyst gets the request,
+not the slug) and ran in a session where another agent named it. Claude Code deletes old transcripts
+(cleanupPeriodDays, 30 days by default): run this at gate 3, not weeks later.
+"""
+import glob
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+GUARD_REFUSAL = re.compile(r"PreToolUse:\w+ hook error: ((?:sdlc-[\w-]+ may not|guard error)[^\n]*)")
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+STAGES = ("spec", "tests", "feat", "fix", "docs")
+
+
+def load_run_log():
+    spec = importlib.util.spec_from_file_location("run_log", os.path.join(HERE, "..", "hooks", "run_log.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def parse_time(value):
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+
+
+def rows_of(path):
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
+
+def blocks(message):
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(text_of(b.get("content", b.get("text", ""))) for b in content if isinstance(b, dict))
+    return ""
+
+
+def span(seconds):
+    seconds = int(round(seconds or 0))
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}h{m:02d}m" if h else (f"{m}m{s:02d}s" if m else f"{s}s")
+
+
+def local(t):
+    return t.astimezone().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def agent_details(path, repo):
+    """Guard refusals (time, reason, command), and the files it edited in the repo (relative) and outside it."""
+    calls, refusals, files, outside = {}, [], [], set()
+    for row in rows_of(path):
+        message = row.get("message")
+        for b in blocks(message):
+            if b.get("type") == "tool_use":
+                calls[b.get("id")] = b
+                path_ = (b.get("input") or {}).get("file_path") or (b.get("input") or {}).get("notebook_path")
+                if b.get("name") in EDIT_TOOLS and isinstance(path_, str) and row.get("timestamp"):
+                    if os.path.isabs(path_) and not path_.startswith(repo + os.sep):
+                        outside.add(path_)  # scratch files, probes: not part of the change
+                        continue
+                    rel = os.path.relpath(path_, repo) if os.path.isabs(path_) else path_
+                    if rel not in files:
+                        files.append(rel)
+            elif b.get("type") == "tool_result" and row.get("timestamp"):
+                match = GUARD_REFUSAL.search(text_of(b.get("content")))
+                if match:
+                    call = calls.get(b.get("tool_use_id")) or {}
+                    command = (call.get("input") or {}).get("command") or (call.get("input") or {}).get("file_path") or ""
+                    refusals.append((parse_time(row["timestamp"]), match.group(1), " ".join(str(command).split())))
+    return refusals, files, len(outside)
+
+
+def person_events(path):
+    """(time, kind, text) for each message the person wrote and each usage-limit pause, from the main transcript."""
+    events = []
+    for row in rows_of(path):
+        if row.get("type") != "user" or not row.get("timestamp"):
+            continue
+        content = (row.get("message") or {}).get("content")
+        text = text_of(content).strip()
+        kind = (row.get("origin") or {}).get("kind")
+        if kind == "human":
+            events.append((parse_time(row["timestamp"]), "you", " ".join(text.split())[:80]))
+        elif text.startswith("[Usage limit reached") or kind == "auto-continuation":
+            events.append((parse_time(row["timestamp"]), "limit", " ".join(text.split())[:80]))
+    return events
+
+
+def git(repo, *args):
+    out = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    return out.stdout if out.returncode == 0 else ""
+
+
+def stage_commits(repo, base, slug):
+    """{stage: {"subject", "commits", "fixups", "files"}} for the slug's stage commits in base..ref, and the ref."""
+    tag = f"refs/tags/sdlc/{slug}/raw"
+    ref = tag if git(repo, "rev-parse", "--verify", "-q", tag).strip() else "HEAD"
+    subject_re = re.compile(rf"^((?:fixup! )*)(.*?)({'|'.join(STAGES)}): {re.escape(slug)}$")
+    stages = {}
+    for line in git(repo, "log", "--reverse", "--format=%H%x09%s", f"{base}..{ref}", "--").splitlines():
+        sha, _, subject = line.partition("\t")
+        match = subject_re.match(subject)
+        if not match:
+            continue
+        entry = stages.setdefault(match.group(3), {"subject": match.group(2) + match.group(3) + ": " + slug,
+                                                   "commits": 0, "fixups": 0, "files": set()})
+        entry["fixups" if match.group(1) else "commits"] += 1
+        entry["files"].update(f for f in git(repo, "show", "--format=", "--name-only", sha).splitlines() if f)
+    return stages, ref
+
+
+def find_transcript(config, session, agent_id=None):
+    name = f"{session}/subagents/agent-{agent_id}.jsonl" if agent_id else f"{session}.jsonl"
+    found = glob.glob(os.path.join(config, "projects", "*", name))
+    return found[0] if found else None
+
+
+def collect(slug, repo, runs_dir, config):
+    project = os.path.basename(os.path.normpath(repo))
+    log_path = os.path.join(runs_dir, project + ".jsonl")
+    if not os.path.isfile(log_path):
+        sys.exit(f"pipeline-report: no run log for '{project}' ({log_path}).")
+    candidates = []
+    for record in rows_of(log_path):
+        path = record.get("transcript") or find_transcript(config, record.get("session_id"), record.get("agent_id"))
+        if not path or not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        candidates.append((record, path, slug in text, "docs/specs/" in text))
+    sessions = {r.get("session_id") for r, _, names_slug, _ in candidates if names_slug}
+    agents = [(r, p) for r, p, names_slug, names_spec in candidates
+              if r.get("session_id") in sessions and (names_slug or not names_spec)]
+    if not agents:
+        sys.exit(f"pipeline-report: no agent in {log_path} whose transcript names '{slug}' (or it was deleted).")
+    return project, agents, sessions
+
+
+def report(slug, repo, base, runs_dir, config):
+    run_log = load_run_log()
+    project, agents, sessions = collect(slug, repo, runs_dir, config)
+    rows = []
+    for record, path in agents:
+        models, usage, start, end, last, _, rounds = run_log.summarize(path)
+        refusals, files, outside = agent_details(path, repo)
+        rows.append({"agent": record.get("agent"), "model": ", ".join(models) or "?", "rounds": rounds,
+                     "start": start, "end": end, "usage": usage, "refusals": refusals, "files": files,
+                     "outside": outside,
+                     "verdict": run_log.verdict_of(record.get("agent"), last)})
+    rows.sort(key=lambda r: r["start"] or datetime.max.astimezone())
+    events = []
+    for session in sessions:
+        main = find_transcript(config, session)
+        if main:
+            events.extend(person_events(main))
+    first = min(r["start"] for r in rows if r["start"])
+    last_end = max(r["end"] for r in rows if r["end"])
+    events = sorted(e for e in events if e[0] and first <= e[0] <= last_end)
+    stages, ref = stage_commits(repo, base, slug)
+
+    active = sum(x["active_s"] for r in rows for x in r["rounds"])
+    idle = sum(x["idle_s"] for r in rows for x in r["rounds"])
+    out_tokens = sum(r["usage"].get("output_tokens", 0) for r in rows)
+    lines = [f"# Pipeline report: {slug}", "",
+             f"Project `{project}` · session{'s' if len(sessions) > 1 else ''} "
+             f"{', '.join(s[:8] for s in sorted(sessions))} · {local(first)} to {local(last_end)} "
+             f"({span((last_end - first).total_seconds())}) · written {local(datetime.now().astimezone())}", "",
+             f"{len(rows)} agent runs, {sum(len(r['rounds']) for r in rows)} rounds, {span(active)} agent work, "
+             f"{span(idle)} idle inside rounds, {out_tokens:,} output tokens, "
+             f"{sum(len(r['refusals']) for r in rows)} guard refusals, {sum(1 for e in events if e[1] == 'you')} "
+             f"messages from you.", "",
+             "## Agents", "",
+             "| Agent | Model | Rounds | Active | Idle | Output tokens | Input + cache | Refusals | Files edited | Verdict |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
+    for r in rows:
+        u = r["usage"]
+        cached = u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0)
+        lines.append(f"| {r['agent']} | {r['model']} | {len(r['rounds'])} | "
+                     f"{span(sum(x['active_s'] for x in r['rounds']))} | {span(sum(x['idle_s'] for x in r['rounds']))} | "
+                     f"{u.get('output_tokens', 0):,} | {cached:,} | {len(r['refusals'])} | {len(r['files'])} | "
+                     f"{r['verdict'] or '-'} |")
+
+    lines += ["", "## Timeline", "",
+              "Each bar is one round, from the agent's prompt to its hand-back, in local time; idle time inside a",
+              "round (no transcript row for over 15 minutes) is in its label. A milestone is a message from you.", "",
+              "```mermaid", "gantt", "    dateFormat YYYY-MM-DDTHH:mm:ss", "    axisFormat %H:%M"]
+    for r in rows:
+        lines.append(f"    section {r['agent']}")
+        for i, x in enumerate(r["rounds"], 1):
+            start, end = parse_time(x["start"]), parse_time(x["end"])
+            label = f"R{i} {span(x['active_s'])}" + (f" + idle {span(x['idle_s'])}" if x["idle_s"] else "")
+            tag = "crit, " if x["idle_s"] else ""
+            lines.append(f"    {label} :{tag}{local(start)}, {local(max(end, start.replace(microsecond=0)))}")
+    if events:
+        lines.append("    section you")
+        for t, kind, _ in events:
+            lines.append(f"    {'limit' if kind == 'limit' else 'you'} :milestone, {local(t)}, 0m")
+    lines.append("```")
+
+    lines += ["", "## Stage commits and rework", ""]
+    if stages:
+        lines += [f"From `{base}..{ref.replace('refs/tags/', '')}`. Fixups are later changes to a stage: rework.", "",
+                  "| Stage commit | Commits | Fixups | Files |", "|---|---:|---:|---:|"]
+        for stage in STAGES:
+            if stage in stages:
+                s = stages[stage]
+                lines.append(f"| `{s['subject']}` | {s['commits']} | {s['fixups']} | {len(s['files'])} |")
+    else:
+        lines.append(f"No stage commit `<stage>: {slug}` in `{base}..{ref}`.")
+
+    lines += ["", "## Guard refusals", ""]
+    refusals = sorted((t, r["agent"], reason, cmd) for r in rows for t, reason, cmd in r["refusals"])
+    if refusals:
+        lines += ["| Time | Agent | Reason | Command |", "|---|---|---|---|"]
+        for t, agent, reason, cmd in refusals:
+            cut = lambda s, n: (s[:n] + "…") if len(s) > n else s
+            cell = lambda s: s.replace("`", "").replace("|", "\\|")  # a | would end the table cell
+            lines.append(f"| {local(t)[11:16]} | {agent} | {cell(cut(reason, 60))} | `{cell(cut(cmd, 90))}` |")
+    else:
+        lines.append("None.")
+
+    lines += ["", "## Files edited per agent", "",
+              "Files in the repository changed with the Edit or Write tool; changes made through Bash are not seen.", ""]
+    for r in rows:
+        if r["files"] or r["outside"]:
+            shown = ", ".join(f"`{f}`" for f in r["files"][:20])
+            more = [f"{len(r['files']) - 20} more"] if len(r["files"]) > 20 else []
+            more += [f"{r['outside']} outside the repository"] if r["outside"] else []
+            lines.append(f"- **{r['agent']}** ({len(r['files'])}): " + (shown or "none")
+                         + (f"; and {', '.join(more)}" if more else ""))
+    if not any(r["files"] or r["outside"] for r in rows):
+        lines.append("None.")
+    return project, "\n".join(lines) + "\n"
+
+
+def main(argv):
+    if not argv or argv[0].startswith("-"):
+        sys.exit(__doc__.split("\n\n")[1])
+    slug, opts = argv[0], {"--repo": os.getcwd(), "--base": "main", "--out": None}
+    rest = argv[1:]
+    while rest:
+        if rest[0] not in opts or len(rest) < 2:
+            sys.exit(f"pipeline-report: unknown or incomplete option {rest[0]!r}\n" + __doc__.split("\n\n")[1])
+        opts[rest[0]] = rest[1]
+        rest = rest[2:]
+    repo = os.path.abspath(opts["--repo"])
+    runs_dir = os.environ.get("SDLC_RUNS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "sdlc-runs")
+    config = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+    project, text = report(slug, repo, opts["--base"], runs_dir, config)
+    out = opts["--out"] or os.path.join(runs_dir, project, slug + ".md")
+    if out == "-":
+        sys.stdout.write(text)
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(out)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
