@@ -139,17 +139,25 @@ main session:
   with the file and line in the reason, and any other error while checking an sdlc agent's call denies it as a
   "guard error".
 - [hooks/run_log.py](hooks/run_log.py) (`Stop`, run as `SubagentStop`): appends one JSON line per finished agent to
-  `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, duration, tokens,
-  verdict and the first line of its report. It never blocks the agent from stopping.
+  `~/.claude/sdlc-runs/<project>.jsonl`, read from the agent's own transcript: model, start, end, active and idle
+  time, rounds with their start, end and active time, tokens, verdict and the first line of its report. A round runs
+  from the agent's prompt to its hand-back; inside one, a stretch of more than 15 minutes with no transcript row (a
+  permission prompt, the usage limit, a sleeping machine) is idle, not active. Only sdlc-reviewer (PASS / FAIL) and
+  sdlc-design-reviewer (READY / NEEDS CHANGES) give a verdict. It never blocks the agent from stopping.
 
-`~/.claude/bin/pipeline-runs` (installed by install.sh) prints the log per session with totals: the time and tokens each stage of a feature cost. Real output
-from the hook test:
+`~/.claude/bin/pipeline-runs` (installed by install.sh) prints the log per session with totals: the time and tokens
+each stage of a feature cost. Output for a real run, attested-capture's M2 (summaries cut):
 
 ```
-session c5a0e947  (2026-11-27T11:23:05+00:00)
-  agent                model                   time  out tok   in+cache  verdict  summary
-  sdlc-doc-writer      claude-sonnet-5-5         2s       66       7726  PASS     Verdict: PASS
-  total                                          2s       66       7726
+session 7be9ef3c  (2026-12-10T21:10:30+00:00)
+  agent                model                 active    idle rnd  out tok   in+cache  verdict        summary
+  sdlc-analyst         claude-sonnet-5-5        66s      0s   1    10571     222017  -              ## 1. Request restated
+  sdlc-implementer     claude-opus-5-5        1304s      0s   5   356139   39863134  -              ## Amendment 3: U1-U6
+  sdlc-test-writer     claude-opus-5-5        4781s  24576s   4   697309   71900060  -              ## Status: done (Run 4
+  sdlc-reviewer        claude-opus-5-5        1341s   3153s   3   158947   47762540  PASS           ## Third review of `m2
+  sdlc-doc-writer      claude-sonnet-5-5        20s      0s   1     3479     265256  -              Files changed (left u
+  sdlc-spec-writer     claude-opus-5-5        3260s      0s   8  1197156  100458531  -              The process notes P-1
+  total                                      10773s  27729s      2423601  260471538
 ```
 
 The rules are tested in [tests/](tests/) (`python3 -m unittest discover -s tests`), and CI runs them on every push.

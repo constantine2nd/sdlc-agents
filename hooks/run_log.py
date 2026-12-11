@@ -12,7 +12,26 @@ import sys
 from datetime import datetime, timezone
 
 ABS_PATH = re.compile(r"(?<![\w.~$])(/[^\s'\"`;|&<>()]+)")
-VERDICT = re.compile(r"\bverdict\b\W{0,5}(PASS|FAIL)\b|^\W*(PASS|FAIL)\b", re.I | re.M)
+# Only the reviewers give a verdict (an analyst's "fail" is not one): the agent and the words its verdict may take.
+VERDICTS = {"sdlc-reviewer": ("PASS", "FAIL"), "sdlc-design-reviewer": ("READY", "NEEDS CHANGES")}
+# Inside a round, a stretch with no transcript row longer than this is idle (a permission prompt, the usage limit,
+# a sleeping machine), not work: no tool call runs longer than 10 minutes.
+IDLE_GAP_S = 900
+
+
+def verdict_of(agent, text):
+    """The verdict in a reviewer's report: after the word verdict, at the start of a line, or in the first line."""
+    words = VERDICTS.get(agent)
+    if not words or not text:
+        return None
+    alternatives = "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in words)
+    for pattern in (rf"\bverdict\b\W{{0,5}}({alternatives})\b", rf"^\W*({alternatives})\b"):
+        match = re.search(pattern, text, re.I | re.M)
+        if match:
+            return " ".join(match.group(1).upper().split())
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    found = re.findall(rf"\b({alternatives})\b", first)  # upper case only: "pass" in prose is no verdict
+    return " ".join(found[-1].split()) if found else None
 
 
 def parse_time(value):
@@ -54,6 +73,13 @@ def worked_in(paths):
 def summarize(transcript_path):
     models, usage, times, last, paths = [], {}, [], "", []
     rounds, round_start, round_end = [], None, None  # a resumed agent has one round per hand-back
+    active = idle = 0.0  # of the round in progress: gaps between its rows, split at IDLE_GAP_S
+
+    def close_round():
+        rounds.append({"start": round_start.isoformat(timespec="seconds"),
+                       "end": round_end.isoformat(timespec="seconds"),
+                       "active_s": round(active, 1), "idle_s": round(idle, 1)})
+
     with open(transcript_path, encoding="utf-8") as f:
         for line in f:
             try:
@@ -66,9 +92,15 @@ def summarize(transcript_path):
                 message = row.get("message")
                 prompt = isinstance(message, dict) and message.get("role") == "user" and isinstance(message.get("content"), str)
                 if round_start is None and (prompt or not rounds):
-                    round_start = t  # a round starts at the agent's prompt, not at rows left over from the last one
+                    round_start = round_end = t  # a round starts at the agent's prompt, not at rows left over
+                    active = idle = 0.0
                 if round_start is not None:
-                    round_end = t
+                    gap = max(0.0, (t - round_end).total_seconds())
+                    if gap > IDLE_GAP_S:
+                        idle += gap
+                    else:
+                        active += gap
+                    round_end = max(round_end, t)
             message = row.get("message")
             if not isinstance(message, dict) or message.get("role") != "assistant":
                 continue
@@ -97,10 +129,10 @@ def summarize(transcript_path):
                     if isinstance(handback, str) and handback.strip():
                         last = handback
                     if round_start is not None:
-                        rounds.append((round_end - round_start).total_seconds())
+                        close_round()
                     round_start = None
     if round_start is not None and round_end is not None:
-        rounds.append((round_end - round_start).total_seconds())
+        close_round()
     return models, usage, (min(times) if times else None), (max(times) if times else None), last, worked_in(paths), rounds
 
 
@@ -132,9 +164,12 @@ def main():
             "model": ", ".join(models) or None,
             "started": start.isoformat(timespec="seconds") if start else None,
             "ended": end.isoformat(timespec="seconds") if end else None,
-            # active time: the sum of each round (start to hand-back), not the idle wait between rounds
-            "duration_s": round(sum(rounds), 1) if rounds else None,
+            # active time: each round from its prompt to its hand-back, less the idle wait between rounds and
+            # any stretch inside a round with no row for more than IDLE_GAP_S
+            "duration_s": round(sum(r["active_s"] for r in rounds), 1) if rounds else None,
+            "idle_s": round(sum(r["idle_s"] for r in rounds), 1) if rounds else None,
             "rounds": len(rounds),
+            "round_times": rounds,
             "tokens": {
                 "input": usage.get("input_tokens", 0),
                 "cache_write": usage.get("cache_creation_input_tokens", 0),
@@ -142,8 +177,7 @@ def main():
                 "output": usage.get("output_tokens", 0),
             },
         })
-        match = VERDICT.search(last)
-        record["verdict"] = (match.group(1) or match.group(2)).upper() if match else None
+        record["verdict"] = verdict_of(agent, last)
         record["summary"] = next((l.strip() for l in last.splitlines() if l.strip()), "")[:200]
     folder = os.environ.get("SDLC_RUNS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "sdlc-runs")
     os.makedirs(folder, exist_ok=True)

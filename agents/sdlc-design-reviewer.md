@@ -56,6 +56,8 @@ failure do here, and does the spec say what happens?
 Skip wording, structure and style. A finding without an attack or failure scenario is not a finding.
 
 ## Final report (your reply)
+Start the report with the line `Verdict: READY` or `Verdict: NEEDS CHANGES`, also on a second run; the run log reads
+it from there.
 1. Verdict: READY / NEEDS CHANGES (NEEDS CHANGES if any finding is blocking)
 2. Trust boundaries and assets, in a few lines each
 3. Findings, blocking first. For each: severity (blocking / important / minor), the R#, E# or section (quoted, or
