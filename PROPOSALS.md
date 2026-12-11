@@ -39,6 +39,12 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
     2) **Done** (branch `docs/commit-prefix`): PIPELINE.md's Commits has a "Project prefix" rule, and
     `tests/test_fold_fixups.py` folds prefixed subjects.
 
+4b. **Design review for security specs.** The forged-chain hole in attested-capture's M2 was in the approved spec
+    and was found only by /code-review, two rounds in. (attested-capture m2-enrollment-backend retro item 4)
+    **Done** (branch `agents/design-review`): the new read-only agent sdlc-design-reviewer runs before gate 2 when
+    the spec touches security or data, and again for an amendment that changes such a requirement; its findings
+    always wait for the person. Its READY / NEEDS CHANGES verdict shows as "-" in `bin/pipeline-runs`.
+
 ## Guard (`hooks/sdlc-agents/guard.py`)
 
 5. **Word match:** do not match inside heredoc bodies and string literals, and name Write/Edit in the denial message.

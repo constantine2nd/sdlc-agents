@@ -19,6 +19,8 @@ flowchart TD
     A --> G1{{Gate 1<br/>answers}}
     G1 --> S[sdlc-spec-writer<br/>docs/specs/#lt;slug#gt;.md]
     S --> G2{{Gate 2<br/>spec or amendment approved}}
+    S -. "security or data" .-> DR[sdlc-design-reviewer<br/>attacks the design, changes nothing]
+    DR --> G2
     G2 --> I[sdlc-implementer<br/>never tests or the spec]
     G2 --> T[sdlc-test-writer<br/>tests fail for the right reason]
     T --> RUN[run the tests]
@@ -80,7 +82,7 @@ so the pipeline's own fixes come through the pipeline.
 | **Default FAIL** | The reviewer's verdict is FAIL if any R# is missing, any E# is untested, or any test fails. |
 | **Bounded loop** | One fix round with both review lists (spec review and /code-review) at once. A second failure stops the pipeline and goes to the person, no retries. |
 | **Parallel where it is safe** | When the spec fixes the interfaces and no test needs a stack, database or port the implementer also uses, the test writer and the implementer run in parallel without reading each other's work; otherwise the test writer goes first and runs its own tests. Spec review and code review run in parallel on the same commit, and neither may change the working tree. |
-| **Two reviews, two anchors** | sdlc-reviewer checks the code against the spec; /code-review looks for bugs with no spec in mind, so it also catches a bug the spec itself asked for. Both run before gate 3. /code-review's effort follows the risk: high for security, data, history or money, medium for other code, low for a small change, skipped when only the spec or docs change. |
+| **Two reviews, two anchors** | sdlc-reviewer checks the code against the spec; /code-review looks for bugs with no spec in mind, so it also catches a bug the spec itself asked for. Both run before gate 3. /code-review's effort follows the risk: high for security, data, history or money, medium for other code, low for a small change, skipped when only the spec or docs change. For a spec that touches security or data, sdlc-design-reviewer attacks the design before gate 2, so a hole the spec asks for is found before tests and code exist, not in the fix round. |
 | **A person decides** | Gates after the analyst, after the spec, after each debugging step and at the end. Gates 1 and 2 may go ahead on the analyst's recommendations unless a question touches money, data loss, privacy or security. |
 | **Clean history, raw kept** | The agents never commit; the orchestrator does, one commit per stage with a fixed subject (`spec: <slug>`, `tests: <slug>`, `feat: <slug>` or `fix: <slug>`, `docs: <slug>`, after a prefix the project's own rule asks for, such as `M2: `), and every later correction as a `git commit --fixup` of that role's stage commit. At the end, after the person's OK, `git-fold-fixups` folds the fixups into the commits they fix. The raw history stays as a tag, and the branch moves only if the files are identical and the tests pass. |
 | **Rules that must hold are hooks** | A `PreToolUse` hook denies, with a reason the agent sees: any push or pull request, a commit on main, a commit by any agent other than the one-off setup agent, and the implementer editing tests or the spec. It fails closed: a call it cannot check is denied. Rules a hook cannot see (the test writer touching production code) are checked by the reviewer, and the pipeline stops if one is broken. |
@@ -94,6 +96,7 @@ so the pipeline's own fixes come through the pipeline.
 |---|---|---|---|
 | [sdlc-analyst](agents/sdlc-analyst.md) | Runs first for every request, small or large: draft requirements and edge cases, the related older specs, and the questions only the person can answer, checked against what the code already does | Sonnet / medium | none |
 | [sdlc-spec-writer](agents/sdlc-spec-writer.md) | Writes the spec with numbered requirements (R#) and edge cases (E#), and amends it during the run | Opus / high | Edit, Write |
+| [sdlc-design-reviewer](agents/sdlc-design-reviewer.md) | Before gate 2, for a spec that touches security or data: attacks the design on paper (forged, replayed or malformed input, trust chains, privileges, secrets, failing open) and proposes spec changes, READY / NEEDS CHANGES | Opus / high | none |
 | [sdlc-test-writer](agents/sdlc-test-writer.md) | Writes tests from the spec before the implementation exists; test files only | Opus / high | Edit, Write |
 | [sdlc-implementer](agents/sdlc-implementer.md) | Implements strictly from the spec until the tests pass; never writes tests; reports test disputes, test gaps and spec gaps | Opus / medium | Edit, Write |
 | [sdlc-reviewer](agents/sdlc-reviewer.md) | Checks the change against the spec, runs the tests and the contract check, PASS / FAIL | Opus / high | none |
