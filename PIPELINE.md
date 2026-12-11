@@ -33,6 +33,10 @@ A project's own CLAUDE.md overrides this section where they conflict.
 ### Before starting
 - Run `/git-state`. Don't start on `main` or with uncommitted changes. Suggest a new branch (the project's
   `/project-start-change` skill if it has one), and wait for me to agree.
+- **Is the branch's PR merged?** Before a fix round, a tidy, or any push of a branch that was pushed before, run
+  `git fetch` and `gh pr list --head <branch> --state merged`. If it lists a PR, the branch is done: never tidy or
+  force-push it. Show me, and treat the change as after merge (see "Changes during and after a run"): a new branch
+  from the updated base. I may merge a pushed branch at any time, also while a run is still going.
 - The spec path is `docs/specs/<feature-slug>.md`, unless the project's CLAUDE.md says otherwise. Use the same
   path in every stage.
 - Check for a test strategy at `docs/testing/test-strategy.md` (or the path the project's CLAUDE.md gives). If there
@@ -101,6 +105,10 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
 - **After committing fixups,** run `~/.claude/bin/git-fold-fixups <slug> --show` (with `--base <base>` if the base is
   not main or master). If it refuses, show me the reason and stop.
 - **Hooks:** if a commit hook fails, show me its output and stop; never use `--no-verify`.
+- **A branch from a remote base tracks the base:** `git switch -c <branch> origin/<base>` sets `origin/<base>` as its
+  upstream, so a plain `git push` from it would push to the base. Use `git switch --no-track -c <branch> origin/<base>`,
+  or `git branch --unset-upstream` right after, and push with explicit refs
+  (`git push origin refs/heads/<branch>:refs/heads/<branch>`).
 - If a project's CLAUDE.md tells the agents to commit, the guard still denies it: commit as described here.
 
 ### Feature pipeline

@@ -316,7 +316,10 @@ design the test suite
   (rule 4). A word right after `.`, `/` or `-` does not count, except after `git-`: `.githooks/commit-msg`,
   `history.push(`, `pre-commit run` and `pytest tests/push/` pass, and so does a script run by its path
   (`./scripts/push.sh`), as any script by another name always did. Prose that holds the word in a heredoc or a
-  string literal is still denied; such a file change may be made with Edit or Write.
+  string literal is still denied; such a file change may be made with Edit or Write. A read-only check is denied
+  too when the word is only in a label: a reviewer's `echo "== each commit's files"; git show --stat …` is refused
+  as "may not commit", because `echo` and `;` make it not plain read-only (seen in the app-help-qa run of
+  energy-meter-platform, 2026-12-11). Labels in checks leave the words out, or each check runs as its own command.
   Plain read-only commands are `cat`, `grep`, `head`, `cut`, `tr`, `nl`, git `log`/`show`/`diff`/`status`/`blame`
   and the like, plus `sed -n 10,20p`, `sort` without `-o` and `uniq` with at most one file; any `$`, backtick,
   `<`, `>`, `(`, `)` or newline makes a command not read-only. Rule 2 reads
