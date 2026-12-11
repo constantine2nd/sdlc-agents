@@ -109,8 +109,13 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
    draft R#/E#. Wait for my answers. If it says the request is large, suggest how to split it.
 2. **sdlc-spec-writer**: pass the request word for word, my answers, the analyst's draft R#/E# and the related specs.
    The spec names the older specs and IDs it changes; it never edits them.
-   → **GATE 2:** show me the spec path, its R#/E# counts, the open questions and the assumptions. Wait for
-   my approval or changes. If I answer open questions, have the spec updated before going on. Once I approve,
+   - **sdlc-design-reviewer**, before gate 2, when the spec touches security or data (the list that sets
+     /code-review to high in step 5): pass the spec path. It reads, changes nothing and gets no commit. Otherwise say
+     in the stage report that it was skipped and why; I can ask for it.
+   → **GATE 2:** show me the spec path, its R#/E# counts, the open questions and the assumptions, and the design
+   review's verdict and findings (blocking first, each with its scenario and proposed change). Wait for
+   my approval or changes. The findings I accept go to the spec writer as edits to the draft, and the design
+   reviewer runs again on the result if I ask. If I answer open questions, have the spec updated before going on. Once I approve,
    commit `spec: <feature-slug>` (see Commits).
 3. **sdlc-test-writer**: pass the spec path, and the test strategy path if there is one. Tell it to put each test in
    the layer, folder and naming the strategy defines, and to cover the layers its Definition of Done asks for.
@@ -227,7 +232,8 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
 ### Changes during and after a run
 - **During a run** (until the PR is merged), a change I ask for, or one a review needs, is an amendment to the
   same spec: the spec writer amends it, the stages it affects run again, and each change is a fixup of its role's
-  stage commit. It is not a new request and starts no new pipeline.
+  stage commit. An amendment that changes a security or data requirement goes to sdlc-design-reviewer before the
+  test writer and the implementer run, with the amendment's section named in the brief. It is not a new request and starts no new pipeline.
 - **Back to the analyst when the scope changes**, at any stage before merge: a requirement is added or dropped, the
   change reaches code or specs the analyst has not looked at, or my answers raise new questions. Resume the same
   sdlc-analyst (SendMessage) with the change; it returns only the delta: new or changed R#/E#, related specs and
@@ -244,12 +250,13 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
 - Each agent only knows what you pass it. Give it the spec path and the facts it needs, not the whole conversation.
   The analyst's report is the one hand-off that is not a file: pass its draft R#/E#, related specs and my answers
   to the spec writer as written.
-- Models: run sdlc-analyst and sdlc-doc-writer on Sonnet (reading code, writing docs). Spec writer, test writer,
-  implementer, debugger and reviewer stay on the default (Opus).
+- Models: run sdlc-analyst and sdlc-doc-writer on Sonnet (reading code, writing docs). Spec writer, design
+  reviewer, test writer, implementer, debugger and reviewer stay on the default (Opus).
 - After each stage, report in 2–4 lines: the stage, its status, and anything I need to know. Keep the full
   agent reports for the gates or when I ask.
 - If an agent goes against its own rules (e.g. the implementer edited tests, the test-writer touched code, or an
   agent committed), stop and tell me. Don't continue as if nothing happened.
 - Never skip a gate, even when everything looks fine. At gates 1 and 2: when every question has a
   recommendation and none touches money, data loss, privacy or security, you may go on with the recommendations
-  and list each choice in the stage report, so I can correct it. Otherwise wait for my answers.
+  and list each choice in the stage report, so I can correct it. Otherwise wait for my answers. A design review
+  finding is about security or data, so it always waits for me.

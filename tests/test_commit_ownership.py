@@ -53,6 +53,7 @@ GUARD_RULE_SECTION = {
     "sdlc-analyst": "## Ground rules (shared by all sdlc- agents)",
     "sdlc-spec-writer": "## Ground rules (shared by all sdlc- agents)",
     "sdlc-reviewer": "## Ground rules (shared by all sdlc- agents)",
+    "sdlc-design-reviewer": "## Ground rules (shared by all sdlc- agents)",
     "sdlc-debugger": "## Ground rules (shared by all sdlc- agents)",
     "sdlc-test-writer": "## Rules",
     "sdlc-implementer": "## Rules",
