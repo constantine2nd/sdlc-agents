@@ -47,6 +47,8 @@ code. You report. You cannot ask the user questions.
 Skip style and naming nits unless they break the project's documented conventions.
 
 ## Final report (your reply)
+Start the report with the line `Verdict: PASS` or `Verdict: FAIL`, also in a second or third review; the run log
+reads it from there.
 1. Verdict: PASS / FAIL (FAIL if any R# is missing, any E# is untested, or tests fail)
 2. Requirements: R# → ✅ implemented + tested | ⚠️ implemented, weak or missing test | ❌ missing (each with file:line)
 3. Edge cases: E# → ✅ / ⚠️ / ❌, with the test name

@@ -79,7 +79,11 @@ Sources: `article-tts-core.md` (core), `article-tts-presets.md` (presets), `arti
 ## Tools
 
 12. **`bin/pipeline-runs`:** take the verdict only from sdlc-reviewer reports; it showed the analyst as FAIL.
-    (try-trim K11)
+    (try-trim K11) **Done** (branch `fix/run-log-rounds`): only sdlc-reviewer and sdlc-design-reviewer give a
+    verdict, and a verdict in a report's first line counts. Also from attested-capture (retro item 6, first dropped):
+    the test writer showed 8.2 hours because a tool result came 6.8 hours after its call, inside a round. A gap over
+    15 minutes inside a round is now idle; the test writer shows 80 minutes active, and each round's times are kept
+    for a timeline.
 
 ## Project (not this repository)
 

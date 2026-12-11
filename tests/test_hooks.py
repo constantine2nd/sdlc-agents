@@ -1090,6 +1090,76 @@ class RunLog(unittest.TestCase):
                 record = json.loads(f.readline())
             self.assertEqual((record["duration_s"], record["rounds"], record["verdict"]), (150.0, 2, "PASS"))
 
+    def log_record(self, rows, agent="sdlc-reviewer"):
+        """Runs the run log hook on a transcript of rows; returns the one record it writes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = os.path.join(tmp, "agent.jsonl")
+            with open(transcript, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows))
+            out = run(RUN_LOG, {"agent_type": agent, "agent_id": "a1", "cwd": "/work/app",
+                                "agent_transcript_path": transcript},
+                      {"SDLC_RUNS_DIR": tmp, "CLAUDE_PROJECT_DIR": "/work/app"})
+            self.assertEqual(out.returncode, 0, out.stderr)
+            with open(os.path.join(tmp, "app.jsonl")) as f:
+                return json.loads(f.readline())
+
+    @staticmethod
+    def handback(ts, text):
+        return {"timestamp": ts, "message": {"role": "assistant", "model": "m", "content": [
+            {"type": "tool_use", "name": "SubagentHandback", "input": {"message": text}}]}}
+
+    def test_a_long_gap_inside_a_round_is_idle(self):  # attested-capture: a tool result 6.8 hours later
+        rows = [{"timestamp": "2026-12-10T22:00:00Z", "message": {"role": "user", "content": "write the tests"}},
+                {"timestamp": "2026-12-10T22:13:56Z", "message": {"role": "assistant", "model": "m", "content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}},
+                {"timestamp": "2026-12-11T05:03:32Z", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "content": "x"}]}},
+                {"timestamp": "2026-12-11T05:03:30Z", "message": {"role": "assistant", "model": "m",  # out of order
+                 "content": "thinking"}},
+                {"timestamp": "2026-12-11T05:10:00Z", "message": {"role": "assistant", "model": "m", "content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "./gradlew test"}}]}},
+                {"timestamp": "2026-12-11T05:24:59Z", "message": {"role": "user", "content": [  # 14:59: still work
+                    {"type": "tool_result", "content": "ok"}]}},
+                self.handback("2026-12-11T05:25:00Z", "done")]
+        record = self.log_record(rows, agent="sdlc-test-writer")
+        self.assertEqual(record["idle_s"], 24576.0)
+        self.assertEqual(record["duration_s"], 836.0 + 388.0 + 899.0 + 1.0)
+        self.assertEqual(record["round_times"], [{"start": "2026-12-10T22:00:00+00:00", "end": "2026-12-11T05:25:00+00:00",
+                                                  "active_s": 2124.0, "idle_s": 24576.0}])
+        self.assertIsNone(record["verdict"])
+
+    def test_round_times_of_a_resumed_agent(self):
+        rows = [{"timestamp": "2026-11-27T10:00:00Z", "message": {"role": "user", "content": "round 1"}},
+                self.handback("2026-11-27T10:02:00Z", "Verdict: FAIL"),
+                {"timestamp": "2026-11-27T11:00:00Z", "message": {"role": "user", "content": "round 2"}},
+                self.handback("2026-11-27T11:00:30Z", "Verdict: PASS")]
+        record = self.log_record(rows)
+        self.assertEqual([(r["start"][11:19], r["end"][11:19], r["active_s"]) for r in record["round_times"]],
+                         [("10:00:00", "10:02:00", 120.0), ("11:00:00", "11:00:30", 30.0)])
+        self.assertEqual((record["idle_s"], record["verdict"]), (0.0, "PASS"))
+
+    def test_verdict_in_the_first_line_of_a_later_review(self):  # attested-capture: the third review
+        for text, verdict in (("## Third review of `x` at 99d6e96 (base `main`): PASS\n\nMy findings", "PASS"),
+                              ("## Second review: FAIL, on one new bug\n\nThe test passes now", "FAIL"),
+                              ("Review of x\nVerdict - FAIL", "FAIL"),
+                              ("I checked that the tests pass and nothing failed.", None)):  # prose is no verdict
+            with self.subTest(text=text):
+                self.assertEqual(self.log_record([self.handback("2026-11-27T10:00:00Z", text)])["verdict"], verdict)
+
+    def test_only_reviewers_give_a_verdict(self):  # PROPOSALS.md item 12: the analyst once showed as FAIL
+        for agent in ("sdlc-analyst", "sdlc-implementer", "sdlc-debugger"):
+            with self.subTest(agent=agent):
+                record = self.log_record([self.handback("2026-11-27T10:00:00Z", "Verdict: FAIL\nPASS")], agent)
+                self.assertIsNone(record["verdict"])
+
+    def test_design_reviewer_verdict(self):
+        for text, verdict in (("Verdict: NEEDS CHANGES\n1. ...", "NEEDS CHANGES"), ("Verdict: READY", "READY"),
+                              ("## Design review: NEEDS  CHANGES (one blocking)", "NEEDS CHANGES"),
+                              ("Verdict: PASS", None)):
+            with self.subTest(text=text):
+                record = self.log_record([self.handback("2026-11-27T10:00:00Z", text)], "sdlc-design-reviewer")
+                self.assertEqual(record["verdict"], verdict)
+
     def test_never_fails_the_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = {"agent_type": "sdlc-implementer", "agent_transcript_path": "/does/not/exist", "cwd": tmp}
