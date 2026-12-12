@@ -21,22 +21,24 @@ flowchart TD
     S --> G2{{Gate 2<br/>spec or amendment approved}}
     S -. "security or data" .-> DR[sdlc-design-reviewer<br/>attacks the design, changes nothing]
     DR --> G2
-    G2 --> I[sdlc-implementer<br/>never tests or the spec]
     G2 --> T[sdlc-test-writer<br/>tests fail for the right reason]
-    T --> RUN[run the tests]
-    I --> RUN
+    T --> I[sdlc-implementer<br/>never tests or the spec]
+    G2 -. "in parallel when the spec fixes the interfaces" .-> I
+    I --> RUN[run the tests]
     RUN --> RV[sdlc-reviewer<br/>every R# in code, every E# in a test]
-    RUN --> CR[/code-review/]
+    RUN --> CR["/code-review"]
     RV --> FIX{PASS?}
     CR --> FIX
     FIX -- yes --> D[sdlc-doc-writer]
-    D --> G3{{Gate 3<br/>person reviews}}
-    G3 -- OK --> TD[git-fold-fixups<br/>fold the fixups, keep sdlc/#lt;slug#gt;/raw]
+    D --> G3{{Gate 3<br/>summary, overview, retro}}
+    G3 -- "OK, and there are fixups" --> TD[git-fold-fixups<br/>fold the fixups, keep sdlc/#lt;slug#gt;/raw]
+    G3 -- "OK, no fixups" --> P
     TD --> P([person pushes, opens the PR])
-    FIX -- "still failing after the fix round" --> STOP([stop, the person decides])
-    FIX -. "code bug" .-> I
-    FIX -. "spec gap: amendment" .-> S
-    FIX -. "scope change: delta" .-> A
+    FIX -- findings --> FR{{Fix round<br/>person agrees where each finding goes}}
+    FR -- "still failing after the fix round" --> STOP([stop, the person decides])
+    FR -. "code bug" .-> I
+    FR -. "spec gap: amendment" .-> S
+    FR -. "scope change: delta" .-> A
 ```
 
 After each stage the orchestrator commits its files (`spec:`, `tests:`, `feat:`, `docs: <slug>`), and every later
@@ -46,6 +48,66 @@ returns only the delta, and the person answers at a gate). A change after merge 
 
 [PIPELINE.md](PIPELINE.md) is the orchestration, written as instructions to the main Claude Code session
 (`~/.claude/CLAUDE.md` imports it). Each agent is one file in [agents/](agents/).
+
+## Numbers from real runs
+
+Eight feature-pipeline runs on two of my projects have an overview from `pipeline-report` (see
+[Hooks and run log](#hooks-and-run-log)). Together: **64 agent runs, 194 rounds, about 15h15m of agent work, 15.3M
+output tokens, 7 guard refusals and 113 messages from the person.**
+
+Where the work goes, over the same eight runs:
+
+| Agent | Model | Runs | Rounds | Agent work | Share of work | Share of output tokens |
+|---|---|---:|---:|---:|---:|---:|
+| sdlc-test-writer | Opus | 9 | 37 | 5h34m | 36% | 32% |
+| sdlc-spec-writer | Opus | 9 | 67 | 5h05m | 33% | 44% |
+| sdlc-implementer | Opus | 11 | 26 | 1h36m | 11% | 10% |
+| sdlc-reviewer | Opus | 9 | 28 | 1h26m | 9% | 5% |
+| sdlc-design-reviewer | Opus | 10 | 15 | 1h20m | 9% | 7% |
+| sdlc-analyst | Sonnet | 8 | 8 | 9m | 1% | 1% |
+| sdlc-doc-writer | Sonnet | 8 | 13 | 6m | 1% | 1% |
+
+One run in full, run 7 (a backend change that touched security or data, so the design reviewer ran):
+
+| Agent | Model | Rounds | Active | Share of work | Output tokens | Input + cache | Verdict |
+|---|---|---:|---:|---:|---:|---:|---|
+| sdlc-analyst | Sonnet | 1 | 1m20s | 1.9% | 20,498 | 336,116 | - |
+| sdlc-spec-writer | Opus | 5 | 21m20s | 30.4% | 384,285 | 47,943,330 | - |
+| sdlc-design-reviewer | Opus | 1 | 7m08s | 10.2% | 89,384 | 1,841,463 | READY |
+| sdlc-test-writer | Opus | 3 | 28m45s | 40.9% | 496,781 | 33,163,990 | - |
+| sdlc-implementer | Opus | 1 | 6m28s | 9.2% | 87,677 | 6,916,325 | - |
+| sdlc-reviewer | Opus | 2 | 4m56s | 7.0% | 58,756 | 8,699,977 | PASS |
+| sdlc-doc-writer | Sonnet | 1 | 19s | 0.5% | 4,060 | 211,941 | - |
+
+What the numbers show:
+
+- **The spec and the tests are the work.** The spec writer and the test writer take about 70% of the agent time and
+  three quarters of the output tokens. Once they are done, the implementer needs little: 6m28s in run 7.
+- **The spec writer has the most rounds** (67 of 194): every gate answer, amendment and fix-round note goes back to
+  it.
+- **The Sonnet stages cost almost nothing.** The analyst and the doc writer together take about 2% of the work.
+- **The person stays involved:** 2 to 46 messages a run, 10 in a typical one. Run 3, the largest (a mobile app
+  change), needed 59 rounds and 46 messages.
+
+These are one person's runs on their own projects, not a benchmark. Runs from before `pipeline-report` existed are
+not counted: Claude Code had already deleted their transcripts. The numbers were taken by hand from the overviews of
+2026-12-10 to 2026-12-12.
+
+<details>
+<summary>The data behind these numbers: one row per run</summary>
+
+| Run | Agent runs | Rounds | Agent work | Share of work | Output tokens | Guard refusals | Person's messages |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 6 | 22 | 2h59m | 19.6% | 2,423,601 | 4 | 9 |
+| 2 | 7 | 17 | 1h13m | 8.0% | 1,315,597 | 0 | 9 |
+| 3 | 14 | 59 | 4h00m | 26.3% | 4,487,307 | 0 | 46 |
+| 4 | 9 | 27 | 2h13m | 14.6% | 2,612,403 | 0 | 14 |
+| 5 | 7 | 24 | 1h54m | 12.5% | 1,642,881 | 1 | 7 |
+| 6 | 8 | 24 | 1h19m | 8.7% | 1,353,961 | 2 | 16 |
+| 7 | 7 | 14 | 1h10m | 7.7% | 1,141,441 | 0 | 10 |
+| 8 | 6 | 7 | 24m09s | 2.6% | 329,960 | 0 | 2 |
+
+</details>
 
 ## Roles
 
@@ -146,7 +208,7 @@ main session:
   sdlc-design-reviewer (READY / NEEDS CHANGES) give a verdict. It never blocks the agent from stopping.
 
 `~/.claude/bin/pipeline-runs` (installed by install.sh) prints the log per session with totals: the time and tokens
-each stage of a feature cost. Output for a real run, attested-capture's M2 (summaries cut):
+each stage of a feature cost. Output for a real run, run 1 in [Numbers from real runs](#numbers-from-real-runs) (summaries cut):
 
 ```
 session 7be9ef3c  (2026-12-10T21:10:30+00:00)
@@ -154,7 +216,7 @@ session 7be9ef3c  (2026-12-10T21:10:30+00:00)
   sdlc-analyst         claude-sonnet-5-5        66s      0s   1    10571     222017  -              ## 1. Request restated
   sdlc-implementer     claude-opus-5-5        1304s      0s   5   356139   39863134  -              ## Amendment 3: U1-U6
   sdlc-test-writer     claude-opus-5-5        4781s  24576s   4   697309   71900060  -              ## Status: done (Run 4
-  sdlc-reviewer        claude-opus-5-5        1341s   3153s   3   158947   47762540  PASS           ## Third review of `m2
+  sdlc-reviewer        claude-opus-5-5        1341s   3153s   3   158947   47762540  PASS           ## Third review of `<s
   sdlc-doc-writer      claude-sonnet-5-5        20s      0s   1     3479     265256  -              Files changed (left u
   sdlc-spec-writer     claude-opus-5-5        3260s      0s   8  1197156  100458531  -              The process notes P-1
   total                                      10773s  27729s      2423601  260471538
@@ -318,8 +380,8 @@ design the test suite
   (`./scripts/push.sh`), as any script by another name always did. Prose that holds the word in a heredoc or a
   string literal is still denied; such a file change may be made with Edit or Write. A read-only check is denied
   too when the word is only in a label: a reviewer's `echo "== each commit's files"; git show --stat …` is refused
-  as "may not commit", because `echo` and `;` make it not plain read-only (seen in the app-help-qa run of
-  energy-meter-platform, 2026-12-11). Labels in checks leave the words out, or each check runs as its own command.
+  as "may not commit", because `echo` and `;` make it not plain read-only (seen in a real run,
+  2026-12-11). Labels in checks leave the words out, or each check runs as its own command.
   Plain read-only commands are `cat`, `grep`, `head`, `cut`, `tr`, `nl`, git `log`/`show`/`diff`/`status`/`blame`
   and the like, plus `sed -n 10,20p`, `sort` without `-o` and `uniq` with at most one file; any `$`, backtick,
   `<`, `>`, `(`, `)` or newline makes a command not read-only. Rule 2 reads
