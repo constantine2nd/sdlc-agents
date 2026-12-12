@@ -21,10 +21,16 @@ flowchart TD
     S --> G2{{Gate 2<br/>spec or amendment approved}}
     S -. "security or data" .-> DR[sdlc-design-reviewer<br/>attacks the design, changes nothing]
     DR --> G2
-    G2 --> T[sdlc-test-writer<br/>tests fail for the right reason]
+    G2 -- "in parallel: the spec fixes the interfaces,<br/>the tests need no shared stack" --> PAR
+    subgraph PAR [in parallel]
+        TP[sdlc-test-writer]
+        IP[sdlc-implementer]
+    end
+    TP --> RUN[run the tests]
+    IP --> RUN
+    G2 -- "in series" --> T[sdlc-test-writer<br/>tests fail for the right reason]
     T --> I[sdlc-implementer<br/>never tests or the spec]
-    G2 -. "in parallel when the spec fixes the interfaces" .-> I
-    I --> RUN[run the tests]
+    I --> RUN
     RUN --> RV[sdlc-reviewer<br/>every R# in code, every E# in a test]
     RUN --> CR["/code-review"]
     RV --> FIX{PASS?}
