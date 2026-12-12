@@ -29,6 +29,9 @@ A project's own CLAUDE.md overrides this section where they conflict.
    what you left out. Give me the full report when I ask.
 4. **State lives in files.** Decisions, amendments, known issues and process notes go into the spec, the commits
    or the run log, never only into this conversation, so a run can be resumed after the conversation is lost.
+5. **Never pass on a property of a secret.** A brief, a spec, a commit or a report may say that a secret is too
+   short or has characters outside a set, never what it starts with, what it equals or where it matched (a host name,
+   a word). Merged specs are never edited, so such a hint stays for good. To check a match, use masked output only.
 
 ### Before starting
 - Run `/git-state`. Don't start on `main` or with uncommitted changes. Suggest a new branch (the project's
@@ -149,6 +152,9 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
      stack. The test writer goes first and runs every test it wrote, the acceptance scripts included, so it sees a
      test bug (a login, a cookie, a port) before the implementer builds against it; commit `tests: <feature-slug>`,
      then run the implementer. The same choice holds for the test writer and the implementer in a fix round.
+     If the test writer may not run them (they need secrets, or an acceptance script wipes data), you make one live
+     run yourself, with my OK for the wipe, before the implementer starts; a test bug it finds goes back to the test
+     writer as a fixup of `tests:`.
 5. **sdlc-reviewer** and 6. **/code-review**, **in parallel**, on the same commit, with every change committed:
    `git status --porcelain --untracked-files=all` prints nothing (otherwise stop and show me).
    - Both read the same working tree, so neither may change it: /code-review reads with `git show` and `git diff`
@@ -177,6 +183,8 @@ outside the pipelines. The guard is a word match, not a shell parser, and can be
      - **scope changes** (a requirement is added or dropped): back to the analyst first (see "Changes during and
        after a run"), then as for a spec gap.
      Review again (both, in parallel). If it still fails, stop and show me: another round happens only if I say so.
+     From the second review on, review only the fix round's diff, and propose nits that only change wording (log or
+     INFO text, comments) as known issues in the spec, not as another round.
    If the repo has an API contract (`.api-contract.yml` or a committed OpenAPI spec), also run **/mms-api-check**
    and include its verdict and any breaking changes at gate 3.
 7. **sdlc-doc-writer**: pass the spec path and the base branch. Then commit `docs: <feature-slug>`.
